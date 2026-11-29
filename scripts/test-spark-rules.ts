@@ -35,7 +35,7 @@ scenario("self promotion", "DENY", "users/rules-alice", "update", profile, { req
 scenario("admin profile bootstrap forbidden", "DENY", "users/rules-alice", "create", {}, { request: { resource: { data: { ...profile, role: "admin" } } } });
 scenario("unauthenticated topics", "DENY", "topics/topic", "get", { status: "approved" }, { request: { auth: null } });
 const time = "2026-09-20T00:00:00Z";
-const newProfile = { schemaVersion: 5, displayName: "Rules Alice", email: "rules-alice@test.invalid", role: "student", status: "active", preferences: {}, academicProfile: null, academicProfileComplete: false, createdAt: time, updatedAt: time };
+const newProfile = { schemaVersion: 5, displayName: "Rules Alice", email: "rules-alice@test.invalid", role: "student", status: "active", preferences: {}, createdAt: time, updatedAt: time };
 scenario("student profile creation", "ALLOW", "users/rules-alice", "create", {}, { request: { time, resource: { data: newProfile } } });
 const session = { schemaVersion: 5, workflowVersion: 5, studentId: "rules-alice", subjectId: "math", topicId: "topic", subject: "Math", topic: "Topic", difficulty: "Basic", problemMode: "curated", problemId: "question", originalQuestion: "What is the answer?", scoringSource: "client_practice", revision: 0, status: "in_progress", responseCount: 0, statsCommittedAt: null, scorecard: null, firstAnswerCorrect: null, currentPhase: "problem_understanding", gateStates: {}, gateEvaluations: {}, createdAt: time, updatedAt: time, lastActivityAt: time };
 const topicMock = getMock("topics/topic", { status: "approved", subjectId: "math" });
@@ -54,19 +54,32 @@ scenario("cannot save other progress", "DENY", "learning_progress/rules-bob", "c
 scenario("write assignment state", "DENY", "learning_progress/rules-alice/assignment_state/topic", "create", {}, { request: { time, resource: { data: { activeSessionId: "session", answeredProblemIds: [], updatedAt: time } } }, mocks: [getMock("sessions/session", session, "getAfter")] });
 scenario("record own consent", "ALLOW", "users/rules-alice/consents/notice", "create", {}, { request: { time, resource: { data: { version: "notice", acknowledgedAt: time, source: "web" } } }, mocks: [getMock("users/rules-alice", profile, "getAfter"), getMock("policy_documents/notice", { status: "active" }), getMock("system_settings/privacy", { currentConsentVersion: "notice" })] });
 const adminOptions = { request: { auth: { uid: "rules-admin", token: { role: "admin" } } }, mocks: [getMock("users/rules-admin", { role: "admin", status: "active" })] };
-const academicBefore = {role:"student",status:"active",academicProfile:{studentNumber:"KEEP",course:"IT",yearLevel:"1",section:"A"}};
-const academicAfter = {...academicBefore,academicProfile:{...academicBefore.academicProfile,yearLevel:"2"},lastAcademicProfileEdit:"edit",updatedAt:time};
-const academicAudit = {actorId:"rules-admin",action:"adminEditAcademicProfile",target:"users/student",reason:"Reviewed course placement",createdAt:time};
-for (const [name, after, evidence, expected] of [
-  ["audited academic edit",academicAfter,academicAudit,"ALLOW"],
-  ["academic edit identity change",{...academicAfter,academicProfile:{...academicAfter.academicProfile,studentNumber:"OTHER"}},academicAudit,"DENY"],
-  ["academic edit role change",{...academicAfter,role:"admin"},academicAudit,"DENY"],
-  ["academic edit empty field",{...academicAfter,academicProfile:{...academicAfter.academicProfile,course:""}},academicAudit,"DENY"],
-  ["academic edit oversized field",{...academicAfter,academicProfile:{...academicAfter.academicProfile,course:"X".repeat(101)}},academicAudit,"DENY"],
-  ["academic edit absent audit",academicAfter,{},"DENY"],
-  ["academic edit wrong audit actor",academicAfter,{...academicAudit,actorId:"other"},"DENY"],
-] as const) scenario(name,expected,"users/student","update",academicBefore,{...adminOptions,request:{...adminOptions.request,time,resource:{data:after}},mocks:[...adminOptions.mocks,getMock("audit_logs/edit",evidence,"getAfter")]});
-scenario("learner cannot edit academic fields", "DENY", "users/rules-alice", "update", academicBefore, {request:{time,resource:{data:academicAfter}}});
+const studentProfileDoc = { role: "student", status: "active", displayName: "Rules Alice" };
+scenario("learner cannot write removed academicProfile field", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, academicProfile: { course: "IT" }, updatedAt: time } } } });
+scenario("admin cannot write removed academicProfile field", "DENY", "users/student", "update", studentProfileDoc, { ...adminOptions, request: { ...adminOptions.request, time, resource: { data: { ...studentProfileDoc, academicProfile: { course: "IT" }, lastAcademicProfileEdit: "edit", updatedAt: time } } } });
+
+// Profile enhancement rules (bio, avatar, photoDataUrl, pinnedAchievements)
+scenario("owner can update valid single-line bio", "ALLOW", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, bio: "Focusing on Discrete Math proofs", updatedAt: time } } } });
+scenario("owner can clear bio to empty string", "ALLOW", "users/rules-alice", "update", { ...studentProfileDoc, bio: "Old bio" }, { request: { time, resource: { data: { ...studentProfileDoc, bio: "", updatedAt: time } } } });
+scenario("owner cannot set multiline bio", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, bio: "line1\nline2", updatedAt: time } } } });
+scenario("owner cannot exceed 160 char bio", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, bio: "x".repeat(161), updatedAt: time } } } });
+
+scenario("owner can update valid avatar preset", "ALLOW", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, avatar: { icon: "sigma", color: "emerald" }, updatedAt: time } } } });
+scenario("owner cannot set unknown avatar icon", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, avatar: { icon: "robot", color: "emerald" }, updatedAt: time } } } });
+scenario("owner cannot set unknown avatar color", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, avatar: { icon: "sigma", color: "neon" }, updatedAt: time } } } });
+scenario("owner cannot add extra avatar keys", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, avatar: { icon: "sigma", color: "indigo", extra: true }, updatedAt: time } } } });
+
+const validWebpDataUrl = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+scenario("owner can upload valid raster photoDataUrl", "ALLOW", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, photoDataUrl: validWebpDataUrl, updatedAt: time } } } });
+scenario("owner can remove photoDataUrl with null", "ALLOW", "users/rules-alice", "update", { ...studentProfileDoc, photoDataUrl: validWebpDataUrl }, { request: { time, resource: { data: { ...studentProfileDoc, photoDataUrl: null, updatedAt: time } } } });
+scenario("owner cannot upload svg photoDataUrl", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, photoDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", updatedAt: time } } } });
+scenario("owner cannot upload oversized photoDataUrl", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, photoDataUrl: `data:image/jpeg;base64,${"A".repeat(100000)}`, updatedAt: time } } } });
+
+scenario("owner can pin up to 3 unique achievements", "ALLOW", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["first_step", "three_day_streak", "strong_reasoner"], updatedAt: time } } } });
+scenario("owner cannot pin more than 3 achievements", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["first_step", "dedicated_learner", "three_day_streak", "strong_reasoner"], updatedAt: time } } } });
+scenario("owner cannot pin duplicate achievements", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["first_step", "first_step"], updatedAt: time } } } });
+scenario("owner cannot pin unknown achievement id", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["fake_badge"], updatedAt: time } } } });
+scenario("other user cannot update pinnedAchievements", "DENY", "users/rules-bob", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["first_step"], updatedAt: time } } } });
 for (const [from, to, expected] of [["deactivated","active","ALLOW"],["suspended","active","ALLOW"],["active","deactivated","ALLOW"],["anonymized","active","DENY"],["deactivated","suspended","DENY"]] as const) {
   scenario(`account transition ${from} to ${to}`, expected, "users/student", "update", {role:"student",status:from}, {...adminOptions, request:{...adminOptions.request,time,resource:{data:{role:"student",status:to,updatedAt:time}}}});
 }
@@ -86,6 +99,8 @@ scenario("cannot read private AI references", "DENY", "sessions/session/private/
 scenario("cannot write tutor messages", "DENY", "sessions/session/messages/message", "create", {}, {request:{resource:{data:{text:"spoof"}}},mocks:[getMock("sessions/session",session)]});
 scenario("cannot fabricate scorecard", "DENY", "sessions/session/scorecards/score", "create", {}, {request:{resource:{data:{total:100}}},mocks:[getMock("sessions/session",session)]});
 scenario("cannot update quota", "DENY", "ai_usage/shared", "update", {}, {request:{resource:{data:{daily:0}}}});
+scenario("cannot read problem intake cache", "DENY", "ai_problem_intakes/entry", "get", {});
+scenario("cannot write problem intake cache", "DENY", "ai_problem_intakes/entry", "create", {}, {request:{resource:{data:{topicId:"topic"}}}});
 scenario("own tutor history", "ALLOW", "sessions/session/messages/message", "get", {}, {mocks:[getMock("sessions/session",session)]});
 scenario("other tutor history", "DENY", "sessions/session/messages/message", "get", {}, {mocks:[getMock("sessions/session",{...session,studentId:"rules-bob"})]});
 scenario("list own tutor conversation", "ALLOW", "sessions/session/messages/message", "list", {}, {mocks:[getMock("sessions/session",session)]});

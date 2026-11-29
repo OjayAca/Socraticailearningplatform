@@ -11,9 +11,10 @@ rules_version = '2';
 //   - role: 'student' | 'admin' ('student' on create, immutable by client)
 //   - status: 'active' | 'suspended' | 'deactivated' | 'anonymized' ('active' on create)
 //   - preferences: map { liveAlertPopups?: bool, theme?: 'light'|'dark'|'system', reducedMotion?: bool }
-//   - academicProfile: null on create; map edited via audited adminEditAcademicProfile tx
-//   - academicProfileComplete: bool (false on create, immutable by client)
-//   - lastAcademicProfileEdit: string (audit_logs doc id on audited academic edit)
+//   - bio: optional string (0..160 chars, single-line)
+//   - avatar: optional map { icon: string, color: string }
+//   - photoDataUrl: optional null or bounded raster base64 data URL (<= 100000 chars)
+//   - pinnedAchievements: optional list of up to 3 unique achievement IDs
 //   - createdAt: timestamp (request.time on create, immutable)
 //   - updatedAt: timestamp (request.time on create and update)
 //
@@ -40,7 +41,7 @@ rules_version = '2';
 // Collection: learning_progress/{uid} & subcollection assignment_state/{topicId}
 //   - Server-owned; read allowed for verified active owner or admin; client writes disabled.
 //
-// Collections: ai_operations/{id}, ai_locks/{id}, ai_usage/{id}
+// Collections: ai_operations/{id}, ai_locks/{id}, ai_problem_intakes/{id}, ai_usage/{id}
 //   - Server-owned; ai_operations & ai_locks locked; ai_usage admin read only.
 //
 // Collection: notifications/{id}
@@ -85,22 +86,46 @@ service cloud.firestore {
       return value is string && value.size() > 0 && value.size() <= 120
         && value.matches('\\S([^\\r\\n]*\\S)?');
     }
+    function validBio(value) {
+      return value is string && value.size() <= 160 && value.matches('[^\\r\\n]*');
+    }
+    function validAvatar(value) {
+      return value is map
+        && value.keys().hasOnly(['icon', 'color'])
+        && value.keys().hasAll(['icon', 'color'])
+        && value.icon in ['initials', 'sigma', 'pi', 'lambda', 'compass', 'network', 'sparkles', 'calculator']
+        && value.color in ['indigo', 'emerald', 'amber', 'rose', 'sky', 'violet'];
+    }
+    function validPhotoDataUrl(value) {
+      return value == null
+        || (value is string && value.size() > 0 && value.size() <= 100000
+          && value.matches('^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$'));
+    }
+    function validPinnedAchievements(value) {
+      return value is list
+        && value.size() <= 3
+        && value.toSet().size() == value.size()
+        && value.hasOnly(['first_step', 'dedicated_learner', 'three_day_streak', 'strong_reasoner']);
+    }
     function validUserCreate(data) {
-      return data.keys().hasOnly(['schemaVersion','displayName','email','role','status','preferences','academicProfile','academicProfileComplete','createdAt','updatedAt'])
+      return data.keys().hasOnly(['schemaVersion','displayName','email','role','status','preferences','createdAt','updatedAt'])
         && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
         && data.role == 'student' && data.status == 'active'
         && data.email is string && data.email.size() > 0 && data.email.size() <= 320
         && data.email == request.auth.token.email
         && validDisplayName(data.displayName)
-        && data.academicProfile == null && data.academicProfileComplete == false
         && preferences(data.preferences)
         && data.createdAt == request.time && data.updatedAt == request.time;
     }
     function validUserOwnerUpdate() {
       let affected = request.resource.data.diff(resource.data).affectedKeys();
-      return affected.hasOnly(['displayName','preferences','updatedAt'])
+      return affected.hasOnly(['displayName','preferences','bio','avatar','photoDataUrl','pinnedAchievements','updatedAt'])
         && (!('displayName' in affected) || validDisplayName(request.resource.data.displayName))
         && (!('preferences' in affected) || preferences(request.resource.data.preferences))
+        && (!('bio' in affected) || validBio(request.resource.data.bio))
+        && (!('avatar' in affected) || validAvatar(request.resource.data.avatar))
+        && (!('photoDataUrl' in affected) || validPhotoDataUrl(request.resource.data.photoDataUrl))
+        && (!('pinnedAchievements' in affected) || validPinnedAchievements(request.resource.data.pinnedAchievements))
         && request.resource.data.updatedAt == request.time;
     }
     function validUserStatusTransition() {
@@ -150,28 +175,11 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      function academicField(value) {
-        return value is string && value.size() > 0 && value.size() <= 100 && value.matches('\\S(.*\\S)?');
-      }
-      function academicEdit() {
-        let after = request.resource.data;
-        let evidence = getAfter(/databases/$(database)/documents/audit_logs/$(after.lastAcademicProfileEdit)).data;
-        return resource.data.role == 'student' && resource.data.status != 'anonymized'
-          && after.diff(resource.data).affectedKeys().hasOnly(['academicProfile','lastAcademicProfileEdit','updatedAt'])
-          && resource.data.academicProfile is map && after.academicProfile is map
-          && after.academicProfile.diff(resource.data.academicProfile).affectedKeys().hasOnly(['course','yearLevel','section'])
-          && academicField(after.academicProfile.course) && academicField(after.academicProfile.yearLevel) && academicField(after.academicProfile.section)
-          && after.updatedAt == request.time
-          && evidence.actorId == request.auth.uid && evidence.action == 'adminEditAcademicProfile'
-          && evidence.target == 'users/' + uid && evidence.reason is string && evidence.reason.size() >= 8 && evidence.reason.size() <= 1000
-          && evidence.createdAt == request.time;
-      }
       allow get: if owner(uid) || admin();
       allow list: if admin();
       allow create: if owner(uid) && validUserCreate(request.resource.data);
       allow update: if (owner(uid) && (verifiedActive() || admin()) && validUserOwnerUpdate())
-        || (admin() && validUserStatusTransition())
-        || (admin() && request.resource.data.lastAcademicProfileEdit is string && academicEdit());
+        || (admin() && validUserStatusTransition());
       allow delete: if false;
       match /consents/{version} {
         allow read: if (owner(uid) && verifiedActive()) || admin();
@@ -218,6 +226,7 @@ service cloud.firestore {
     }
     match /ai_operations/{id} { allow read, write: if false; }
     match /ai_locks/{id} { allow read, write: if false; }
+    match /ai_problem_intakes/{id} { allow read, write: if false; }
     match /ai_usage/{id} { allow read: if admin(); allow write: if false; }
     match /notifications/{id} {
       allow read: if verifiedActive() && resource.data.recipientId == request.auth.uid;

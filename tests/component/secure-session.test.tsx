@@ -199,7 +199,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
 
       renderSession(sessionId);
 
-      await screen.findByRole("heading", { name: "Socratic Session: Quantitative Methods" });
+      await screen.findByRole("heading", { name: "Guided Learning: Quantitative Methods" });
       expect(screen.getByText("What is the probability of rolling an even number?")).toBeVisible();
       expect(screen.getByText("Restate the probability problem in your own words.")).toBeVisible();
       expect(screen.getByRole("button", { name: /send message/i })).toBeDisabled();
@@ -317,7 +317,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(mocks.abandonLearningSession).not.toHaveBeenCalled();
   });
 
-  it("shows actual completed-stage progress in the compact header", async () => {
+  it("shows actual mastery progress in the compact Gemini-style header without rigid stage boxes or phase badges", async () => {
     mocks.getDoc.mockResolvedValue(sessionSnapshot("new-session", {
       currentPhase: "method_selection",
       gateStates: {
@@ -328,6 +328,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
     }));
     renderSession();
     expect(await screen.findByRole("progressbar", { name: "Learning progress" })).toHaveAttribute("aria-valuenow", "25");
+    expect(screen.queryByRole("list", { name: "Four Socratic learning stages" })).not.toBeInTheDocument();
     expect(screen.queryByText("Session details")).not.toBeInTheDocument();
     expect(screen.queryByText(/reasoning checks/)).not.toBeInTheDocument();
   });
@@ -370,11 +371,21 @@ describe("SecureSession AI workflow v6 workflow", () => {
       interpretation: "An even result occurs half of the time.",
       releasedAt: 1,
     };
+    const allAccepted = Object.fromEntries([
+      "problem_understanding",
+      "relevant_information_identification",
+      "method_selection",
+      "formula_theorem_justification",
+      "guided_computation_or_proof",
+      "verification_and_checking",
+      "result_interpretation",
+    ].map(phase => [phase, { status: "accepted", attemptCount: 1, correctiveCycleCount: 0 }]));
     mocks.getDoc.mockResolvedValue(sessionSnapshot("scored-session", {
       revision: 8,
       status: "ready_for_submission",
       currentPhase: "critical_thinking_scorecard",
       currentPrompt: "Review and submit your learning record.",
+      gateStates: allAccepted,
       scorecard,
       releasedSolution,
     }));
@@ -424,9 +435,15 @@ describe("SecureSession AI workflow v6 workflow", () => {
 
     renderSession("scored-session");
 
-    expect(await screen.findByText("84/100")).toBeVisible();
+    expect(await screen.findByText("Unlocked worked solution")).toBeVisible();
+    expect(screen.getByText("Three of six outcomes are even.")).toBeVisible();
+    expect(
+      screen.queryByRole("region", { name: "Critical Thinking Scorecard" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("84/100")).not.toBeInTheDocument();
+
     const submit = screen.getByRole("button", {
-      name: /finish session/i,
+      name: /finish session & view scorecard/i,
     });
     fireEvent.click(submit);
 
@@ -440,8 +457,19 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(scorecardRegion).toBeVisible();
     expect(within(scorecardRegion).getByText("84/100")).toBeVisible();
     expect(within(scorecardRegion).getByText("Your reasoning is strong and your verification can be clearer.")).toBeVisible();
-    expect(screen.getByText("Unlocked worked solution")).toBeVisible();
-    expect(screen.getByText("Three of six outcomes are even.")).toBeVisible();
+    expect(screen.queryByText("Unlocked worked solution")).not.toBeInTheDocument();
+    expect(screen.queryByText("Three of six outcomes are even.")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View learning history" })).toHaveAttribute(
+      "href",
+      "/student/history",
+    );
+    expect(screen.getByRole("link", { name: "Back to dashboard" })).toHaveAttribute(
+      "href",
+      "/student/dashboard",
+    );
+    expect(
+      screen.queryByRole("link", { name: "Review solution & transcript" }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps internal lastDiagnosis metadata out of the student conversation UI", async () => {
@@ -491,7 +519,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(screen.queryByText(/Next step:/i)).not.toBeInTheDocument();
   });
 
-  it("progresses hints sequentially through allowedSupport and renders supportSummary and nextPracticeRecommendation on the scorecard", async () => {
+  it("progresses hints sequentially through allowedSupport without rendering cluttered tier badges", async () => {
     const session = projectedSession({
       allowedSupport: ["socratic_prompt", "targeted_hint", "stronger_hint", "partial_step"],
       supportHistory: [],
@@ -504,15 +532,15 @@ describe("SecureSession AI workflow v6 workflow", () => {
       session: {
         ...session,
         revision: 1,
-        supportHistory: [{ phase: "problem_understanding", level: "targeted_hint", title: "Reasoning support", content: ["Hint 1"], requestedAt: 1 }],
+        supportHistory: [{ phase: "problem_understanding", level: "targeted_hint", title: "Guided hint", content: ["Hint 1"], requestedAt: 1 }],
       },
       level: "targeted_hint",
-      title: "Reasoning support",
+      title: "Guided hint",
       content: ["Hint 1"],
     });
     const view = renderSession();
     await screen.findByLabelText("Message your tutor");
-    expect(screen.getByText(/Level 1 · Conceptual hint unlocked/i)).toBeVisible();
+    expect(screen.queryByText(/Level 1 · Conceptual hint unlocked/i)).not.toBeInTheDocument();
     mocks.getDocs.mockResolvedValue(messageSnapshot("Hint 1"));
     fireEvent.click(screen.getByRole("button", { name: "I need a hint" }));
     await waitFor(() =>
@@ -520,7 +548,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
         expect.objectContaining({ requestedLevel: "targeted_hint" }),
       ),
     );
-    expect(await screen.findByText(/Level 2 · Strategic hint unlocked/i)).toBeVisible();
+    expect(await screen.findByText("Hint 1")).toBeVisible();
     view.unmount();
   });
 
@@ -559,7 +587,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(await screen.findByText("Saved to your account.")).toBeVisible();
   });
 
-  it("maps verification_and_checking to Stage 4 Check and Interpret at 75% progress", async () => {
+  it("tracks mastery progress at 75% when only interpretation remains without rigid stage subtitles", async () => {
     mocks.getDoc.mockResolvedValue(
       sessionSnapshot("new-session", {
         currentPhase: "verification_and_checking",
@@ -581,7 +609,7 @@ describe("SecureSession AI workflow v6 workflow", () => {
       "aria-valuenow",
       "75",
     );
-    expect(screen.getByText("Stage 4 · Check and Interpret")).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Four Socratic learning stages" })).not.toBeInTheDocument();
   });
 
   it("toggles Current problem and shows submitted turns without leaking lastDiagnosis in Previous reasoning", async () => {
@@ -629,9 +657,9 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(screen.queryByText(/HIDDEN_AI_REASONING_NOTE/)).not.toBeInTheDocument();
   });
 
-  it("displays recoveryMode guidance and prevents re-requesting an already-delivered hint tier before another attempt", async () => {
+  it("omits legacy recoveryMode banners while keeping I need a hint available", async () => {
     const supportHistory = [
-      { phase: "problem_understanding", level: "targeted_hint", title: "Reasoning support", content: ["Hint 1"], requestedAt: 1 },
+      { phase: "problem_understanding", level: "targeted_hint", title: "Guided hint", content: ["Hint 1"], requestedAt: 1 },
     ];
     const session = projectedSession({
       recoveryMode: true,
@@ -646,13 +674,12 @@ describe("SecureSession AI workflow v6 workflow", () => {
     mocks.requestSessionSupport.mockResolvedValueOnce({
       session: { ...session, revision: 1 },
       level: "socratic_prompt",
-      title: "Reasoning support",
+      title: "Guided hint",
       content: ["Try focusing on the requested quantity."],
     });
     renderSession();
     await screen.findByLabelText("Message your tutor");
-    expect(screen.getByText(/Guided recovery active/i)).toBeVisible();
-    expect(screen.getByText(/Submit an attempt to unlock the next hint level/i)).toBeVisible();
+    expect(screen.queryByText(/Guided recovery active/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "I need a hint" }));
     await waitFor(() =>
       expect(mocks.requestSessionSupport).toHaveBeenCalledWith(
@@ -661,11 +688,11 @@ describe("SecureSession AI workflow v6 workflow", () => {
     );
   });
 
-  it("shows exhausted-hints Socratic status when partial_step was already used in the current phase", async () => {
+  it("keeps the hint button clean and enabled even after partial_step has been used", async () => {
     const supportHistory = [
-      { phase: "problem_understanding", level: "targeted_hint", title: "Reasoning support", content: ["Hint 1"], requestedAt: 1 },
-      { phase: "problem_understanding", level: "stronger_hint", title: "Reasoning support", content: ["Hint 2"], requestedAt: 2 },
-      { phase: "problem_understanding", level: "partial_step", title: "Reasoning support", content: ["Hint 3"], requestedAt: 3 },
+      { phase: "problem_understanding", level: "targeted_hint", title: "Guided hint", content: ["Hint 1"], requestedAt: 1 },
+      { phase: "problem_understanding", level: "stronger_hint", title: "Guided hint", content: ["Hint 2"], requestedAt: 2 },
+      { phase: "problem_understanding", level: "partial_step", title: "Guided hint", content: ["Hint 3"], requestedAt: 3 },
     ];
     mocks.getDoc.mockResolvedValue(sessionSnapshot("new-session", {
       allowedSupport: ["socratic_prompt", "targeted_hint", "stronger_hint", "partial_step"],
@@ -673,9 +700,10 @@ describe("SecureSession AI workflow v6 workflow", () => {
     }));
     renderSession();
     await screen.findByLabelText("Message your tutor");
+    expect(screen.getByRole("button", { name: "I need a hint" })).toBeEnabled();
     expect(
-      screen.getByText(/All hint levels used — Socratic prompt available/i),
-    ).toBeVisible();
+      screen.queryByText(/All hint levels used/i),
+    ).not.toBeInTheDocument();
   });
 
   it("renders custom problem LaTeX via KaTeX instead of raw markup in the current problem panel", async () => {
@@ -697,5 +725,60 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(panel?.textContent).not.toContain("[math]");
     expect(panel?.textContent).toContain("Given f(x) =");
     expect(panel?.textContent).toContain(", find f(3)");
+  });
+
+  it("renders delimited LaTeX inside the unlocked worked solution via KaTeX instead of raw markup", async () => {
+    const scorecard = {
+      total: 88,
+      feedback: "Clear complement reasoning.",
+      generatedAt: 1,
+      criteria: Object.fromEntries([
+        ["accuracy", 22],
+        ["logicalValidity", 22],
+        ["methodSelection", 22],
+        ["explanationQuality", 22],
+      ].map(([category, score]) => [category, {
+        category,
+        score,
+        evidence: ["Used $P(A) = 1 - P(A^c)$."],
+        reason: "Sound reasoning.",
+        improvementAdvice: "Keep verifying steps.",
+        confidence: "high",
+        source: "ai",
+      }])),
+    };
+    const releasedSolution = {
+      method: "Complement rule",
+      justification: "Using $P(A) = 1 - P(A^c)$ simplifies finding at least one 6.",
+      steps: ["Total outcomes: $6 \\times 6 = 36$."],
+      answer: "$\\frac{11}{36}$",
+      verification: "Summing directly gives $\\frac{5}{36} + \\frac{5}{36} + \\frac{1}{36} = \\frac{11}{36}$.",
+      interpretation: "The chance of at least one 6 is $\\frac{11}{36}$.",
+      releasedAt: 1,
+    };
+    const allAccepted = Object.fromEntries([
+      "problem_understanding",
+      "relevant_information_identification",
+      "method_selection",
+      "formula_theorem_justification",
+      "guided_computation_or_proof",
+      "verification_and_checking",
+      "result_interpretation",
+    ].map(phase => [phase, { status: "accepted", attemptCount: 1, correctiveCycleCount: 0 }]));
+    mocks.getDoc.mockResolvedValue(sessionSnapshot("math-solution", {
+      status: "ready_for_submission",
+      currentPhase: "critical_thinking_scorecard",
+      gateStates: allAccepted,
+      scorecard,
+      releasedSolution,
+    }));
+
+    const { container } = renderSession("math-solution");
+    await screen.findByText("Unlocked worked solution");
+    const katexHtmlNodes = Array.from(container.querySelectorAll(".katex-html"));
+    expect(katexHtmlNodes.length).toBeGreaterThanOrEqual(5);
+    expect(katexHtmlNodes.map(node => node.textContent).join(" ")).not.toContain("\\frac");
+    expect(container.textContent).not.toContain("$P(A)");
+    expect(container.textContent).not.toContain("$\\frac");
   });
 });

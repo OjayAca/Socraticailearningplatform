@@ -159,7 +159,10 @@ export function evaluateConditionEquivalence(
       };
     }
   }
-  if (methodName.includes("probability")) {
+  const isClassicalProbability =
+    (methodName === "probability" || methodName.includes("classical probability")) &&
+    !/\b(?:conditional|bayes|binomial|poisson|normal|hypergeometric|distribution)\b/.test(methodName);
+  if (isClassicalProbability) {
     if (/\b(?:not\s+equally\s+likely|unequal\s+chance|different\s+probabilities|biased)\b/i.test(normalized)) {
       return {
         matched: false,
@@ -526,17 +529,6 @@ export function hasExplicitVerification(response?: MathResponse | null): boolean
   return /\b(?:check(?:ing|ed)?|verif(?:y|ying|ied|ication)|confirm(?:ing|ed)?|revers(?:e|ing|ed)|inverse|complement(?:ary)?|double[\s-]?check|counterexample|truth\s+table|plug(?:ging)?\s+(?:it\s+)?back|substitut(?:e|ing)\s+(?:it\s+)?back|multiply(?:ing)?\s+(?:it\s+)?back|adds?\s+up\s+to|sums?\s+to\s+(?:1|100%|the\s+total)|recomput(?:e|ed|ing)|recheck(?:ing|ed)?|back[\s-]?substitut(?:e|ion))\b/i.test(combined);
 }
 
-/**
- * Checks whether a Stage 1 opening question prematurely asks for a formula, theorem,
- * proof, calculation, or final answer before problem understanding is established.
- *
- * @param question - Candidate opening tutor question.
- * @returns True if the question prematurely skips past problem understanding.
- */
-export function isPrematureOpeningQuestion(question: string): boolean {
-  return /\b(?:sum|calculate|compute|solve|formula|theorem|proof|substitute|divide|multiply|final\s+answer|first\s+step|evaluate|plug\s+in)\b/i.test(question);
-}
-
 const THIRD_PERSON_TO_SECOND_PERSON_VERBS: Record<string, string> = {
   selects: "select",
   uses: "use",
@@ -663,7 +655,7 @@ export function stageHint(
   return { feedback, question };
 }
 
-export function sameQuestion(left: string, right: string) {
+function sameQuestion(left: string, right: string) {
   const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const a = normalize(left), b = normalize(right);
   if (a === b) return true;

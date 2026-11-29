@@ -42,4 +42,34 @@ describe("tutor message content", () => {
     const displayWrapper = formattedKatex[1].closest(".katex-display")?.parentElement;
     expect(displayWrapper).toHaveClass("block", "overflow-x-auto", "overflow-y-hidden");
   });
+
+  it("renders assistant Markdown formatting (bold, italic, code, headings, and lists) safely alongside KaTeX math", () => {
+    const markdown = [
+      "### Core Idea",
+      "",
+      "We want the **sample mean** $\\bar{x}$ using `n - 1` or *n* carefully:",
+      "- Step 1: Add the values",
+      "- Step 2: Divide by $n$",
+      "",
+      "1. Check your sum",
+      "2. Interpret the result",
+    ].join("\n");
+
+    const { container } = render(<TutorMessageBubble role="assistant" text={markdown} />);
+    expect(container.querySelector("strong")).toHaveTextContent("sample mean");
+    expect(container.querySelector("em")).toHaveTextContent("n");
+    expect(container.querySelector("code")).toHaveTextContent("n - 1");
+    expect(container.querySelectorAll("ul li")).toHaveLength(2);
+    expect(container.querySelectorAll("ol li")).toHaveLength(2);
+    expect(container.querySelectorAll(".katex")).toHaveLength(2);
+  });
+
+  it("renders raw HTML inside assistant messages as literal text without injecting DOM nodes", () => {
+    const { container } = render(
+      <TutorMessageBubble role="assistant" text={'**Note:** <img src=x onerror=alert(1)>'} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container).toHaveTextContent("<img src=x onerror=alert(1)>");
+    expect(container.querySelector("strong")).toHaveTextContent("Note:");
+  });
 });

@@ -36,8 +36,10 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { auth, db, firebaseSetupMessage, isFirebaseConfigured } from "@/lib/firebase";
+import { isValidProfilePhotoDataUrl } from "@/lib/media/profile-photo";
 import { bootstrapProfile, syncOwnEmailVerification } from "@/lib/secure-api";
-import type { UserProfile, UserStats } from "@/types";
+import { ACHIEVEMENT_IDS, type AchievementId } from "@mindguide/contracts";
+import type { AvatarColorId, AvatarIconId, UserAvatar, UserProfile, UserStats } from "@/types";
 
 type CanonicalUserRole = "student" | "admin";
 
@@ -71,6 +73,35 @@ export function resolveGoogleRedirectOriginSuffix(origin: string): string | null
   return null;
 }
 
+const VALID_AVATAR_ICONS = new Set<AvatarIconId>([
+  "initials",
+  "sigma",
+  "pi",
+  "lambda",
+  "compass",
+  "network",
+  "sparkles",
+  "calculator",
+]);
+
+const VALID_AVATAR_COLORS = new Set<AvatarColorId>([
+  "indigo",
+  "emerald",
+  "amber",
+  "rose",
+  "sky",
+  "violet",
+]);
+
+const VALID_ACHIEVEMENT_ID_SET = new Set<string>(ACHIEVEMENT_IDS);
+
+export interface ProfileDetailsUpdate {
+  bio?: string;
+  avatar?: UserAvatar;
+  photoDataUrl?: string | null;
+  pinnedAchievements?: AchievementId[];
+}
+
 // ─── Store Shape ─────────────────────────────────────────────
 
 interface AuthState {
@@ -81,6 +112,7 @@ interface AuthState {
   /** True while the initial auth state is being resolved. */
   isLoading: boolean;
   isNameSaving: boolean;
+  isProfileSaving: boolean;
   /** Error message from the most recent auth operation. */
   error: string | null;
 
@@ -103,6 +135,8 @@ interface AuthState {
   signOut: () => Promise<void>;
   /** Updates the user's display name. */
   updateDisplayName: (displayName: string) => Promise<void>;
+  /** Updates optional profile personalization fields (bio, avatar, photo, pinned badges). */
+  updateProfileDetails: (updates: ProfileDetailsUpdate) => Promise<void>;
   /** Clears the current error message. */
   clearError: () => void;
 }
@@ -114,6 +148,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   userProfile: null,
   isLoading: true,
   isNameSaving: false,
+  isProfileSaving: false,
   error: null,
 
   initialize: () => {
@@ -446,6 +481,131 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  updateProfileDetails: async (updates: ProfileDetailsUpdate) => {
+    const { firebaseUser, userProfile: previousProfile } = get();
+    if (get().isProfileSaving) throw new Error("Your profile changes are already being saved.");
+    const sequence = authStateSequence;
+    if (!firebaseUser) {
+      const error = new Error("Your session has ended. Sign in again to update your profile.");
+      set({ error: error.message, isLoading: false });
+      throw error;
+    }
+
+    const payload: Record<string, unknown> = {};
+    const optimisticPatch: Partial<UserProfile> = {};
+
+    if (updates.bio !== undefined) {
+      const normalizedBio = updates.bio.replace(/[\r\n]+/g, " ").trim();
+      if (normalizedBio.length > 160) {
+        const error = new Error("Short bio must be 160 characters or fewer.");
+        set({ error: error.message });
+        throw error;
+      }
+      payload.bio = normalizedBio;
+      optimisticPatch.bio = normalizedBio;
+    }
+
+    if (updates.avatar !== undefined) {
+      if (
+        !VALID_AVATAR_ICONS.has(updates.avatar.icon) ||
+        !VALID_AVATAR_COLORS.has(updates.avatar.color)
+      ) {
+        const error = new Error("Choose a valid avatar icon and color.");
+        set({ error: error.message });
+        throw error;
+      }
+      const cleanAvatar: UserAvatar = {
+        icon: updates.avatar.icon,
+        color: updates.avatar.color,
+      };
+      payload.avatar = cleanAvatar;
+      optimisticPatch.avatar = cleanAvatar;
+    }
+
+    if (updates.photoDataUrl !== undefined) {
+      if (updates.photoDataUrl !== null && !isValidProfilePhotoDataUrl(updates.photoDataUrl)) {
+        const error = new Error("Profile photo must be a valid compressed PNG, JPG, or WEBP image.");
+        set({ error: error.message });
+        throw error;
+      }
+      payload.photoDataUrl = updates.photoDataUrl;
+      optimisticPatch.photoDataUrl = updates.photoDataUrl;
+    }
+
+    if (updates.pinnedAchievements !== undefined) {
+      const deduped: AchievementId[] = [];
+      for (const id of updates.pinnedAchievements) {
+        if (!VALID_ACHIEVEMENT_ID_SET.has(id)) {
+          const error = new Error("One or more pinned achievements are invalid.");
+          set({ error: error.message });
+          throw error;
+        }
+        if (!deduped.includes(id)) {
+          deduped.push(id);
+        }
+      }
+      if (deduped.length > 3) {
+        const error = new Error("You can pin up to 3 achievements.");
+        set({ error: error.message });
+        throw error;
+      }
+      payload.pinnedAchievements = deduped;
+      optimisticPatch.pinnedAchievements = deduped;
+    }
+
+    if (Object.keys(payload).length === 0) return;
+
+    set({
+      error: null,
+      isProfileSaving: true,
+      userProfile: previousProfile ? { ...previousProfile, ...optimisticPatch } : null,
+    });
+
+    try {
+      const userRef = doc(requireDb(), "users", firebaseUser.uid);
+      const firestorePayload = { ...payload, updatedAt: serverTimestamp() };
+      if (isAdminRole(previousProfile?.role)) {
+        const batch = writeBatch(requireDb());
+        batch.set(userRef, firestorePayload, { merge: true });
+        batch.set(doc(collection(requireDb(), "audit_logs")), {
+          actorId: firebaseUser.uid,
+          action: "admin_profile_update",
+          target: userRef.path,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } else {
+        await setDoc(userRef, firestorePayload, { merge: true });
+      }
+
+      if (sequence !== authStateSequence || get().firebaseUser?.uid !== firebaseUser.uid) return;
+      set((state) => ({
+        userProfile: state.userProfile ? { ...state.userProfile, ...optimisticPatch } : null,
+        error: null,
+        isProfileSaving: false,
+      }));
+    } catch (err) {
+      const message = getFirebaseErrorMessage(err);
+      if (sequence === authStateSequence && get().firebaseUser?.uid === firebaseUser.uid) {
+        set((state) => ({
+          error: message,
+          isProfileSaving: false,
+          userProfile:
+            state.userProfile && previousProfile
+              ? {
+                  ...state.userProfile,
+                  bio: previousProfile.bio,
+                  avatar: previousProfile.avatar,
+                  photoDataUrl: previousProfile.photoDataUrl,
+                  pinnedAchievements: previousProfile.pinnedAchievements,
+                }
+              : state.userProfile,
+        }));
+      }
+      throw new Error(message);
+    }
+  },
+
   clearError: () => set({ error: null }),
 }));
 
@@ -538,13 +698,55 @@ function loadUserProfile(user: User): Promise<UserProfile> {
   return load;
 }
 
+function normalizeAvatar(avatar: unknown): UserAvatar | undefined {
+  if (!avatar || typeof avatar !== "object") return undefined;
+  const candidate = avatar as { icon?: unknown; color?: unknown };
+  if (
+    typeof candidate.icon === "string" &&
+    VALID_AVATAR_ICONS.has(candidate.icon as AvatarIconId) &&
+    typeof candidate.color === "string" &&
+    VALID_AVATAR_COLORS.has(candidate.color as AvatarColorId)
+  ) {
+    return {
+      icon: candidate.icon as AvatarIconId,
+      color: candidate.color as AvatarColorId,
+    };
+  }
+  return undefined;
+}
+
+function normalizePinnedAchievements(value: unknown): AchievementId[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result: AchievementId[] = [];
+  for (const item of value) {
+    if (
+      typeof item === "string" &&
+      VALID_ACHIEVEMENT_ID_SET.has(item) &&
+      !result.includes(item as AchievementId)
+    ) {
+      result.push(item as AchievementId);
+    }
+    if (result.length >= 3) break;
+  }
+  return result;
+}
+
 function normalizeUserProfile(
   profile: Record<string, unknown> & { uid: string }
 ): UserProfile {
   const role = normalizeRole(profile.role);
+  const bio = typeof profile.bio === "string" ? profile.bio.replace(/[\r\n]+/g, " ").trim().slice(0, 160) : undefined;
+  const avatar = normalizeAvatar(profile.avatar);
+  const photoDataUrl = isValidProfilePhotoDataUrl(profile.photoDataUrl) ? profile.photoDataUrl : null;
+  const pinnedAchievements = normalizePinnedAchievements(profile.pinnedAchievements);
+
   return {
     ...profile,
     role: role as UserProfile["role"],
+    ...(bio !== undefined ? { bio } : {}),
+    ...(avatar ? { avatar } : {}),
+    photoDataUrl,
+    ...(pinnedAchievements ? { pinnedAchievements } : {}),
     stats: normalizeUserStats(profile.stats as UserStats | undefined),
     preferences: normalizeUserPreferences(profile.preferences),
   } as unknown as UserProfile;

@@ -142,8 +142,9 @@ function StudentHelpBody({ isSession }: { isSession: boolean }) {
         <ul className="list-disc space-y-1.5 pl-5 text-xs leading-5 text-slate-600 dark:text-slate-300">
           <li>
             <strong>Hints &amp; solution unlock:</strong> Request progressive hints
-            (Levels 1–3) when stuck. The full step-by-step solution and Critical
-            Thinking Scorecard unlock after completing all four stages.
+            (Levels 1–3) when stuck. Completing all four stages unlocks the full
+            step-by-step solution, and finishing the session reveals your Critical
+            Thinking Scorecard.
           </li>
           <li>
             <strong>Math notation:</strong> Use <strong>Add equation</strong> for

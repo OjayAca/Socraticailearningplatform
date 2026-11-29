@@ -51,26 +51,9 @@ beforeEach(() => {
   memory.records.set("users/student", { role: "student", status: "active" });
 });
 describe("actual administrator service with in-memory Firestore", () => {
-  it("edits only academic fields atomically with audit, preserves identity, and rejects replay", async () => {
-    memory.records.set("users/student", {role:"student",status:"active",academicProfile:{studentNumber:"KEEP",course:"Old",yearLevel:"1",section:"A"},academicProfileComplete:true});
-    const input={userId:"student",course:" IT ",yearLevel:"2",section:"B",reason};
-    memory.failCommit=true;
-    await expect(invoke("adminEditAcademicProfile",input)).rejects.toThrow();
-    expect(memory.records.get("users/student").academicProfile.course).toBe("Old");
-    expect(audits()).toHaveLength(0);
-    await invoke("adminEditAcademicProfile",input);
-    expect(memory.records.get("users/student")).toMatchObject({role:"student",status:"active",academicProfile:{studentNumber:"KEEP",course:"IT",yearLevel:"2",section:"B"},academicProfileComplete:true});
-    expect(audits()).toHaveLength(1);
-    await expect(invoke("adminEditAcademicProfile",input)).rejects.toThrow("already recorded");
-  });
-  it.each([{course:" "},{section:"x".repeat(101)},{role:"admin"},{studentNumber:"changed"},{reason:""}])("rejects invalid or privileged profile edits %j", async change => {
-    await expect(invoke("adminEditAcademicProfile",{userId:"student",course:"IT",yearLevel:"2",section:"B",reason,...change})).rejects.toThrow();
-    expect(audits()).toHaveLength(0);
-  });
-  it("denies learner report exports and academic edits", async () => {
+  it("denies learner report exports", async () => {
     memory.uid="student";
     await expect(invoke("adminExportReport",{kind:"activity",output:"csv",exportReason:reason})).rejects.toThrow();
-    await expect(invoke("adminEditAcademicProfile",{userId:"student",course:"IT",yearLevel:"2",section:"B",reason})).rejects.toThrow();
   });
   it("exports filtered statuses and subjects without exposing identity in session IDs", async () => {
     memory.records.set("sessions/private-uid_session",{studentId:"private-uid",studentName:"Private Name",subject:"Discrete Mathematics",topic:"Logic",status:"expired",createdAt:100});
@@ -86,11 +69,11 @@ describe("actual administrator service with in-memory Firestore", () => {
     expect(identified.csv).toContain("Private Name");
   });
   it("reactivates a deactivated learner directly with audit and preserves unrelated records", async () => {
-    memory.records.set("users/student", {role:"student",status:"deactivated",academicProfile:{course:"IT"}});
+    memory.records.set("users/student", {role:"student",status:"deactivated"});
     memory.records.set("sessions/saved", {studentId:"student",status:"submitted",scorecard:{total:80}});
     const before=structuredClone(memory.records.get("sessions/saved"));
     await invoke("adminManageUser",{userId:"student",action:"activate",reason});
-    expect(memory.records.get("users/student")).toMatchObject({role:"student",status:"active",academicProfile:{course:"IT"}});
+    expect(memory.records.get("users/student")).toMatchObject({role:"student",status:"active"});
     expect(memory.records.get("sessions/saved")).toEqual(before);
     expect(audits()).toHaveLength(1);
   });

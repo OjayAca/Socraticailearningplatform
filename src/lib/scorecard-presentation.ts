@@ -111,6 +111,7 @@ export function presentScorecard(scorecard: PresentableScorecardInput): Presente
       {
         category,
         score: entry.score,
+        ...(entry.indicators ? { indicators: entry.indicators } : {}),
         evidence: sanitizedEvidence,
         reason: typeof entry.reason === "string" ? entry.reason : "",
         improvementAdvice:

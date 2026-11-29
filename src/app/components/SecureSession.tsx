@@ -1,16 +1,12 @@
 import { studentMessage, studentSession } from "@/lib/learning/student-response";
 import {
-  STANDARD_SOLVER_STAGES,
   computeDisplayProgressPercent,
   computeDisplayStageProgress,
-  displayPhaseLabel,
   displaySessionStatus,
-  displayStageDescription,
-  displayStageLabel,
 } from "@/lib/learning/display-labels";
 import { Tooltip } from "./ui/tooltip";
 import { closedSessionMessage } from "@/lib/learning/session-message";
-import { MathText, ProblemStatementText } from "./MathText";
+import { FormattedMathText, ProblemStatementText } from "./MathText";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs } from "firebase/firestore";
 import { Link, Navigate, useParams } from "react-router";
@@ -552,28 +548,28 @@ export function SecureSession() {
                 Critical Thinking Scorecard
               </h2>
               <ScorecardDetails scorecard={session.scorecard} />
-              {session.releasedSolution && (
-                <ReleasedSolutionCard solution={session.releasedSolution} />
-              )}
             </div>
           )}
-          <Link
-            to="/student/history"
-            className="mt-6 inline-flex min-h-11 items-center rounded-xl bg-indigo-600 px-5 py-3 font-bold text-white transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-          >
-            View learning history
-          </Link>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <Link
+              to="/student/history"
+              className="inline-flex min-h-11 items-center rounded-xl bg-indigo-600 px-5 py-3 font-bold text-white transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              View learning history
+            </Link>
+            <Link
+              to="/student/dashboard"
+              className="inline-flex min-h-11 items-center rounded-xl border border-slate-200 px-5 py-3 font-bold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Back to dashboard
+            </Link>
+          </div>
         </div>
       </div>
     );
   }
 
   const reasoning = isReasoningPhase(session.currentPhase);
-  const currentStageInfo = STANDARD_SOLVER_STAGES.find(
-    (item) => item.id === displayStages.find((d) => d.status === "active")?.stage,
-  );
-  const activeStageLabel = displayStageLabel(session.currentPhase);
-  const activeStageDescription = displayStageDescription(session.currentPhase);
 
   return (
     <SessionViewport onCompactChange={handleCompactChange}>
@@ -587,7 +583,7 @@ export function SecureSession() {
           </span>
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-base font-bold text-slate-950 sm:text-lg dark:text-white">
-              Socratic Session: {session.subject}
+              Guided Learning: {session.subject}
             </h1>
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">
               {session.topic}
@@ -605,11 +601,8 @@ export function SecureSession() {
           </Tooltip>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-          <span>
-            {currentStageInfo ? `Stage ${Number(currentStageInfo.number)} · ` : ""}
-            {activeStageLabel}
-          </span>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <span>Mastery progress</span>
           <span>{progress}%</span>
         </div>
         <div
@@ -625,29 +618,6 @@ export function SecureSession() {
             style={{ width: `${progress}%` }}
           />
         </div>
-
-        <ol
-          aria-label="Four Socratic learning stages"
-          className="mt-2.5 grid grid-cols-4 gap-1.5"
-        >
-          {displayStages.map((stage) => (
-            <li
-              key={stage.stage}
-              title={`${stage.number}. ${stage.label}: ${stage.description}`}
-              className={`rounded-lg border px-2 py-1 text-[10px] font-semibold leading-tight ${
-                stage.status === "completed"
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-                  : stage.status === "active"
-                    ? "border-violet-300 bg-violet-50 text-violet-800 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-200"
-                    : "border-slate-200 bg-slate-50/60 text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
-              }`}
-            >
-              <span className="block truncate">
-                {stage.number}. {stage.label}
-              </span>
-            </li>
-          ))}
-        </ol>
       </header>
 
       <section
@@ -674,9 +644,6 @@ export function SecureSession() {
               </span>
             )}
           </button>
-          <span className="hidden text-xs text-slate-500 sm:inline dark:text-slate-400">
-            {activeStageDescription}
-          </span>
         </div>
         {isProblemOpen && (
           <div
@@ -706,7 +673,7 @@ export function SecureSession() {
       >
         <div className="mx-auto max-w-5xl space-y-6">
           <section
-            aria-label="Socratic tutor conversation"
+            aria-label="Guided learning conversation"
             role="log"
             aria-live="polite"
             className="space-y-5"
@@ -716,23 +683,18 @@ export function SecureSession() {
                 key={message.id}
                 role={message.role}
                 text={message.text}
-                phaseLabel={
-                  message.phase ? displayPhaseLabel(message.phase) : undefined
-                }
               />
             ))}
             {!messages.length && !session.needsOpening && (
               <TutorMessageBubble
                 role="assistant"
                 text={prompt}
-                phaseLabel={displayPhaseLabel(session.currentPhase)}
               />
             )}
             {pendingText && (
               <TutorMessageBubble
                 role="student"
                 text={pendingText}
-                phaseLabel={displayPhaseLabel(session.currentPhase)}
               />
             )}
             {loading && (
@@ -795,15 +757,15 @@ export function SecureSession() {
             <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-900">
               <div>
                 <p className="text-xs font-bold uppercase text-indigo-600 dark:text-indigo-300">
-                  Progressive solution unlock
+                  Guided learning complete
                 </p>
                 <h2 className="mt-2 text-lg font-bold text-slate-950 dark:text-white">
-                  All four Socratic stages are complete.
+                  You&apos;ve worked through this problem!
                 </h2>
                 <p className="mt-1 text-slate-600 dark:text-slate-300">
                   Your saved conversation provides the reasoning evidence. View
-                  your step-by-step solution and formative scorecard when you
-                  are ready.
+                  your step-by-step worked solution whenever you are ready, then
+                  finish the session to see your Critical Thinking Scorecard.
                 </p>
               </div>
               {!session.scorecard ? (
@@ -827,16 +789,12 @@ export function SecureSession() {
                 </button>
               ) : (
                 <div className="space-y-4">
-                  <h2 className="text-xl font-bold text-slate-950 dark:text-white">
-                    Critical Thinking Scorecard
-                  </h2>
-                  <ScorecardDetails scorecard={session.scorecard} />
                   {session.releasedSolution && (
                     <ReleasedSolutionCard solution={session.releasedSolution} />
                   )}
-                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Formative AI-supported feedback only — not an official
-                    grade.
+                  <p className="text-sm text-slate-600 dark:text-slate-300">
+                    Review the worked steps above, then finish the session to
+                    submit your work and view your Critical Thinking Scorecard.
                   </p>
                   <button
                     type="button"
@@ -853,7 +811,7 @@ export function SecureSession() {
                     <span>
                       {busyAction === "finish"
                         ? "Finishing session..."
-                        : "Finish session"}
+                        : "Finish session & view scorecard"}
                     </span>
                   </button>
                 </div>
@@ -905,12 +863,6 @@ export function SecureSession() {
         </Alert>
       )}
 
-      {reasoning && session.recoveryMode && (
-        <Alert tone="info" className="mx-4 mb-2 shrink-0">
-          Guided recovery active — take this checkpoint one small step at a time.
-        </Alert>
-      )}
-
       {reasoning && (
         <footer className="shrink-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 sm:pb-6">
           <div className="mx-auto max-w-2xl">
@@ -942,19 +894,6 @@ export function SecureSession() {
                     {busyAction === "hint" ? "Getting hint..." : "I need a hint"}
                   </span>
                 </button>
-                {hintTierStatusText(
-                  session.allowedSupport,
-                  session.supportHistory,
-                  session.currentPhase,
-                ) && (
-                  <span className="text-[11px] font-medium text-violet-700/80 dark:text-violet-300/80">
-                    {hintTierStatusText(
-                      session.allowedSupport,
-                      session.supportHistory,
-                      session.currentPhase,
-                    )}
-                  </span>
-                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -1004,7 +943,6 @@ export function SecureSession() {
                 <textarea
                   ref={composerRef}
                   aria-label="Message your tutor"
-                  placeholder="Type your response here…"
                   value={response.plainText}
                   maxLength={4000}
                   rows={2}
@@ -1140,7 +1078,7 @@ function firestoreProjection(id: string, data: Record<string, any>): SessionProj
     currentPrompt: data.currentPrompt ?? promptFor(currentPhase),
     stageProgress,
     gates: data.gateEvaluations ?? {},
-    allowedSupport: data.allowedSupport ?? ["socratic_prompt"],
+    allowedSupport: data.allowedSupport ?? ["socratic_prompt", "targeted_hint", "stronger_hint", "partial_step"],
     draft: data.draft ?? null,
     scorecard: data.scorecard ?? null,
     releasedSolution: data.releasedSolution ?? null,
@@ -1190,23 +1128,33 @@ function ReleasedSolutionCard({
         Unlocked worked solution
       </p>
       <h3 className="mt-2 font-bold">Method</h3>
-      <MathText text={solution.method} />
+      <p className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+        <FormattedMathText text={solution.method} />
+      </p>
       <h3 className="mt-4 font-bold">Why it applies</h3>
-      <MathText text={solution.justification} />
+      <p className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+        <FormattedMathText text={solution.justification} />
+      </p>
       <h3 className="mt-4 font-bold">Steps</h3>
       <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm">
         {solution.steps.map((step, index) => (
-          <li key={index}>
-            <MathText text={step} />
+          <li key={index} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            <FormattedMathText text={step} />
           </li>
         ))}
       </ol>
       <h3 className="mt-4 font-bold">Final answer</h3>
-      <MathText text={solution.answer} />
+      <p className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+        <FormattedMathText text={solution.answer} />
+      </p>
       <h3 className="mt-4 font-bold">Verification</h3>
-      <MathText text={solution.verification} />
+      <p className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+        <FormattedMathText text={solution.verification} />
+      </p>
       <h3 className="mt-4 font-bold">Interpretation</h3>
-      <MathText text={solution.interpretation} />
+      <p className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
+        <FormattedMathText text={solution.interpretation} />
+      </p>
     </div>
   );
 }
@@ -1244,42 +1192,4 @@ function nextSupportLevel(
   return allowedSupport.includes("socratic_prompt")
     ? "socratic_prompt"
     : allowedSupport.at(-1);
-}
-
-function supportTierLabel(level?: SupportLevel): string {
-  const labels: Record<SupportLevel, string> = {
-    socratic_prompt: "Socratic prompt unlocked",
-    targeted_hint: "Level 1 · Conceptual hint unlocked",
-    stronger_hint: "Level 2 · Strategic hint unlocked",
-    partial_step: "Level 3 · Procedural hint unlocked",
-    worked_explanation: "Worked explanation unlocked",
-    full_solution: "Full solution unlocked",
-  };
-  return (level && labels[level]) || "Support unlocked";
-}
-
-function hintTierStatusText(
-  allowedSupport: SupportLevel[],
-  supportHistory: SessionProjection["supportHistory"] = [],
-  currentPhase?: string,
-): string | null {
-  if (!allowedSupport.length) return null;
-  const nextLevel = nextSupportLevel(allowedSupport, supportHistory, currentPhase);
-  if (!nextLevel) return null;
-  if (nextLevel !== "socratic_prompt") {
-    return supportTierLabel(nextLevel);
-  }
-  if (
-    allowedSupport.includes("partial_step") &&
-    phaseSupportLevels(supportHistory, currentPhase).has("partial_step")
-  ) {
-    return "All hint levels used — Socratic prompt available";
-  }
-  const hasAnySubstantive =
-    allowedSupport.includes("targeted_hint") ||
-    allowedSupport.includes("stronger_hint") ||
-    allowedSupport.includes("partial_step");
-  return hasAnySubstantive
-    ? "Submit an attempt to unlock the next hint level"
-    : "Socratic prompt ready · submit an attempt for Level 1–3 hints";
 }

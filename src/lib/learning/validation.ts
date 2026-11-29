@@ -55,25 +55,73 @@ const bootstrapProfileSchema = z.object({
 });
 
 const subjectId = z.enum(["quantitative-methods", "discrete-mathematics"]);
-const ownProblemSchema = z.object({
+
+/**
+ * Checks whether plain-text and optional LaTeX problem inputs together form at least 4 characters
+ * and contain at most one `[math]` placeholder.
+ *
+ * @param question - Plain-text problem input.
+ * @param questionLatex - Optional LaTeX notation input.
+ * @returns True if combined content satisfies minimum length and placeholder rules.
+ */
+export function hasMinimumOwnProblemContent(question: string, questionLatex?: string): boolean {
+  const trimmedLatex = (questionLatex ?? "").trim();
+  const placeholderCount = question.split("[math]").length - 1;
+  if (placeholderCount > 1) return false;
+  const combined =
+    placeholderCount === 1
+      ? question.replace("[math]", () => trimmedLatex).trim()
+      : [question.trim(), trimmedLatex].filter(Boolean).join(" ").trim();
+  return combined.length >= 4;
+}
+
+const ownProblemBaseSchema = z.object({
   requestId,
-  subjectId,
-  question: z.string().trim().min(8).max(2_000),
+  subjectId: subjectId.optional(),
+  question: z.string().trim().max(2_000),
   questionLatex: z.string().max(2_000).optional(),
 });
-const startSessionSchema = z.discriminatedUnion("mode", [
-  z.object({
-    requestId,
-    mode: z.literal("curated"),
-    subjectId,
-    topicId: z.string().regex(/^[A-Za-z0-9_-]{1,160}$/),
-    requestedDifficulty: difficulty.optional(),
-  }),
-  ownProblemSchema.extend({
-    mode: z.literal("free_form"),
-    confirmationHash: z.string().min(1).max(128),
-  }),
-]);
+
+const validateOwnProblemContent = (
+  value: { question: string; questionLatex?: string },
+  ctx: z.RefinementCtx,
+) => {
+  if (value.question.split("[math]").length - 1 > 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["question"],
+      message: "Place [math] at most once in your problem where the notation belongs.",
+    });
+    return;
+  }
+  if (!hasMinimumOwnProblemContent(value.question, value.questionLatex)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["question"],
+      message: "Enter at least 4 characters in your problem or mathematical notation.",
+    });
+  }
+};
+
+const ownProblemSchema = ownProblemBaseSchema.superRefine(validateOwnProblemContent);
+const curatedSessionSchema = z.object({
+  requestId,
+  mode: z.literal("curated"),
+  subjectId,
+  topicId: z.string().regex(/^[A-Za-z0-9_-]{1,160}$/),
+  requestedDifficulty: difficulty.optional(),
+});
+const freeFormSessionSchema = ownProblemBaseSchema.extend({
+  mode: z.literal("free_form"),
+  confirmationHash: z.string().min(1).max(128).optional(),
+});
+const startSessionSchema = z
+  .discriminatedUnion("mode", [curatedSessionSchema, freeFormSessionSchema])
+  .superRefine((value, ctx) => {
+    if (value.mode === "free_form") {
+      validateOwnProblemContent(value, ctx);
+    }
+  });
 
 const evaluateResponseSchema = z.object({
   intent: z.enum(["answer", "question", "help"]).optional(),
@@ -153,13 +201,6 @@ const adminUserSchema = z.object({
 });
 
 const auditReason = z.string().trim().min(8).max(1_000);
-const academicField = z.string().trim().min(1).max(100).refine(value => [...value].every(char => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127), "Control characters are not allowed.");
-const academicProfileEditSchema = z.object({
-  requestId,
-  userId: z.string().min(1).max(160).regex(/^[A-Za-z0-9_-]+$/),
-  course: academicField, yearLevel: academicField, section: academicField,
-  reason: auditReason,
-}).strict();
 const deletableContentCollection = z.enum([
   "subjects",
   "topics",
@@ -466,7 +507,6 @@ const operationSchemas: Record<string, z.ZodType> = {
   adminUpsertContent: contentMutationSchema,
   adminArchiveContent: contentMutationSchema,
   adminManageUser: adminUserSchema,
-  adminEditAcademicProfile: academicProfileEditSchema,
   adminDeleteContent: adminDeleteContentSchema,
   adminPublishAnnouncement: adminPublishAnnouncementSchema,
   adminQueryReport: reportQuerySchema,

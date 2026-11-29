@@ -8,21 +8,12 @@ export type TimestampLike =
   | null
   | undefined;
 
-/** Optional academic profile fields indexed by administrator user search. */
-export interface SearchableAcademicProfile {
-  studentNumber?: string;
-  course?: string;
-  yearLevel?: string;
-  section?: string;
-}
-
 /** Minimal user record shape accepted by {@link searchableUser}. */
 export interface SearchableUserRecord {
   displayName?: unknown;
   email?: unknown;
   role?: unknown;
   status?: unknown;
-  academicProfile?: SearchableAcademicProfile | null;
 }
 
 /** Result returned by {@link paginateSlice}. */
@@ -97,7 +88,7 @@ export function paginateSlice<T>(
 }
 
 /**
- * Builds a lowercased searchable string from user identity, role, status, and academic profile fields.
+ * Builds a lowercased searchable string from user identity, role, and status fields.
  *
  * @param user - User profile record to index.
  * @returns Lowercased text suitable for substring search matching.
@@ -108,10 +99,6 @@ export function searchableUser(user: SearchableUserRecord): string {
     user.email,
     user.role,
     user.status,
-    user.academicProfile?.studentNumber,
-    user.academicProfile?.course,
-    user.academicProfile?.yearLevel,
-    user.academicProfile?.section,
   ];
   return fields
     .filter((value): value is string | number | boolean => value !== undefined && value !== null)

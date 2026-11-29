@@ -12,8 +12,11 @@ const mocks = vi.hoisted(() => ({
   authState: {} as Record<string, unknown>,
   notificationState: {} as Record<string, unknown>,
   getDoc: vi.fn(),
+  getCurrentConsentNotice: vi.fn(),
+  prepareProfilePhotoDataUrl: vi.fn(),
   setTheme: vi.fn(),
   updateDisplayName: vi.fn(),
+  updateProfileDetails: vi.fn(),
   resetPassword: vi.fn(),
   clearError: vi.fn(),
   setLiveAlertPopups: vi.fn(),
@@ -31,8 +34,21 @@ vi.mock("motion/react", () => ({
 }));
 
 vi.mock("firebase/firestore", () => ({
-  doc: vi.fn((_db, collectionName, id) => ({ collectionName, id })),
+  doc: vi.fn((_db, ...segments: string[]) => ({
+    collectionName: segments[0],
+    id: segments[1],
+    path: segments.join("/"),
+  })),
   getDoc: mocks.getDoc,
+}));
+
+vi.mock("@/lib/secure-api", () => ({
+  getCurrentConsentNotice: mocks.getCurrentConsentNotice,
+}));
+
+vi.mock("@/lib/media/profile-photo", async (original) => ({
+  ...(await original<typeof import("@/lib/media/profile-photo")>()),
+  prepareProfilePhotoDataUrl: mocks.prepareProfilePhotoDataUrl,
 }));
 
 vi.mock("@/lib/firebase", () => ({ db: {} }));
@@ -102,7 +118,10 @@ describe("student profile and achievements", () => {
 
   beforeEach(() => {
     mocks.getDoc.mockReset();
+    mocks.getCurrentConsentNotice.mockReset();
+    mocks.prepareProfilePhotoDataUrl.mockReset();
     mocks.updateDisplayName.mockReset();
+    mocks.updateProfileDetails.mockReset();
     mocks.clearError.mockReset();
     mocks.scrollIntoView.mockReset();
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -110,9 +129,13 @@ describe("student profile and achievements", () => {
       value: mocks.scrollIntoView,
     });
     mocks.updateDisplayName.mockResolvedValue(undefined);
+    mocks.updateProfileDetails.mockResolvedValue(undefined);
+    mocks.getCurrentConsentNotice.mockRejectedValue(new Error("Offline"));
     mocks.authState = {
       userProfile: studentProfile(),
       updateDisplayName: mocks.updateDisplayName,
+      updateProfileDetails: mocks.updateProfileDetails,
+      isProfileSaving: false,
       clearError: mocks.clearError,
       error: null,
     };
@@ -234,6 +257,214 @@ describe("student profile and achievements", () => {
 
     expect(screen.getByRole("region", { name: "Achievements" })).toBeVisible();
     expect(mocks.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("displays verified badge, sign-in method, member since date, and Settings link", async () => {
+    mocks.authState = {
+      ...mocks.authState,
+      firebaseUser: {
+        uid: "student-1",
+        emailVerified: true,
+        providerData: [{ providerId: "google.com" }],
+      },
+      userProfile: {
+        ...studentProfile(),
+        createdAt: new Date("2026-03-15T00:00:00Z"),
+      },
+    };
+
+    renderProfile();
+
+    expect(screen.getByText("Verified")).toBeVisible();
+    expect(screen.getByText("Signed in via Google")).toBeVisible();
+    expect(screen.getByText(/Member since Mar 2026/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: /preferences & security/i })).toHaveAttribute(
+      "href",
+      "/student/settings",
+    );
+  });
+
+  it("allows editing and clearing short bio via updateProfileDetails", async () => {
+    renderProfile();
+
+    fireEvent.click(screen.getByRole("button", { name: /edit bio/i }));
+    const bioInput = screen.getByLabelText("Short bio");
+    fireEvent.change(bioInput, { target: { value: "  Mastering Bayes theorem  " } });
+    fireEvent.click(screen.getByRole("button", { name: /save bio/i }));
+
+    await waitFor(() =>
+      expect(mocks.updateProfileDetails).toHaveBeenCalledWith({
+        bio: "Mastering Bayes theorem",
+      }),
+    );
+    expect(await screen.findByText("Profile Updated")).toBeVisible();
+  });
+
+  it("supports preset avatar selection, photo upload, and photo removal", async () => {
+    const uploadedDataUrl =
+      "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    mocks.prepareProfilePhotoDataUrl.mockResolvedValueOnce(uploadedDataUrl);
+
+    renderProfile();
+
+    fireEvent.click(screen.getByRole("button", { name: /edit avatar/i }));
+    fireEvent.click(screen.getByRole("button", { name: /sigma/i }));
+    fireEvent.click(screen.getByRole("button", { name: /emerald/i }));
+
+    const fileInput = screen.getByLabelText("Upload profile photo") as HTMLInputElement;
+    const file = new File(["img"], "avatar.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => expect(mocks.prepareProfilePhotoDataUrl).toHaveBeenCalledWith(file));
+    expect(await screen.findByAltText("Student One profile photo")).toHaveAttribute(
+      "src",
+      uploadedDataUrl,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /save avatar/i }));
+    await waitFor(() =>
+      expect(mocks.updateProfileDetails).toHaveBeenCalledWith({
+        avatar: { icon: "sigma", color: "emerald" },
+        photoDataUrl: uploadedDataUrl,
+      }),
+    );
+
+    // Re-open with saved photo and verify Remove Photo clears photoDataUrl to null
+    mocks.authState = {
+      ...mocks.authState,
+      userProfile: {
+        ...studentProfile(),
+        avatar: { icon: "sigma", color: "emerald" },
+        photoDataUrl: uploadedDataUrl,
+      },
+    };
+    cleanup();
+    renderProfile();
+
+    fireEvent.click(screen.getByRole("button", { name: /edit avatar/i }));
+    fireEvent.click(screen.getByRole("button", { name: /remove photo/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save avatar/i }));
+
+    await waitFor(() =>
+      expect(mocks.updateProfileDetails).toHaveBeenLastCalledWith({
+        avatar: { icon: "sigma", color: "emerald" },
+        photoDataUrl: null,
+      }),
+    );
+  });
+
+  it("renders pinned achievements showcase, enforces max 3 pins, and toggles pins", async () => {
+    mocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({
+        sessionsCompleted: 5,
+        averageCTScore: 84,
+        currentStreak: 3,
+        achievements: {
+          first_step: { id: "first_step", title: "First Step", description: "", sourceSessionId: "s1", awardedAt: 1 },
+          dedicated_learner: { id: "dedicated_learner", title: "Dedicated Learner", description: "", sourceSessionId: "s2", awardedAt: 2 },
+          three_day_streak: { id: "three_day_streak", title: "Three-Day Streak", description: "", sourceSessionId: "s3", awardedAt: 3 },
+          strong_reasoner: { id: "strong_reasoner", title: "Strong Reasoner", description: "", sourceSessionId: "s4", awardedAt: 4 },
+        },
+      }),
+    });
+
+    mocks.authState = {
+      ...mocks.authState,
+      userProfile: {
+        ...studentProfile(),
+        pinnedAchievements: ["first_step", "dedicated_learner", "three_day_streak"],
+      },
+    };
+
+    renderProfile();
+
+    const pinnedShowcase = await screen.findByLabelText("Pinned achievements");
+    expect(within(pinnedShowcase).getByText("First Step")).toBeVisible();
+    expect(within(pinnedShowcase).getByText("Three-Day Streak")).toBeVisible();
+
+    const achievementsRegion = screen.getByRole("region", { name: "Achievements" });
+    expect(within(achievementsRegion).getByText(/Up to 3 badges can be pinned/i)).toBeVisible();
+    const unpinnedButton = within(achievementsRegion).getByRole("button", { name: /pin to profile/i });
+    expect(unpinnedButton).toBeDisabled();
+
+    const pinnedButtons = within(achievementsRegion).getAllByRole("button", { name: /pinned/i });
+    fireEvent.click(pinnedButtons[0]);
+    await waitFor(() =>
+      expect(mocks.updateProfileDetails).toHaveBeenCalledWith({
+        pinnedAchievements: ["dedicated_learner", "three_day_streak"],
+      }),
+    );
+  });
+
+  it("renders Growth & Focus Areas and Privacy & Pilot Consent policy dialog", async () => {
+    mocks.getCurrentConsentNotice.mockResolvedValueOnce({
+      version: "v2026.10",
+      title: "MINDGUIDE Pilot Privacy Notice",
+      summary: "We collect learning dialogue data to guide problem solving.",
+      collectedData: ["Session responses", "Critical thinking scorecards"],
+      purpose: "Formative Socratic instruction.",
+      retention: "Retained for the duration of the capstone pilot.",
+    });
+
+    mocks.getDoc.mockImplementation(async (ref: { path?: string }) => {
+      if (ref.path === "users/student-1/consents/v2026.10") {
+        return {
+          exists: () => true,
+          data: () => ({ version: "v2026.10", acknowledgedAt: new Date("2026-10-01T00:00:00Z") }),
+        };
+      }
+      return {
+        exists: () => true,
+        data: () => ({
+          sessionsCompleted: 4,
+          averageCTScore: 81,
+          currentStreak: 2,
+          misconceptionProfile: {
+            logic__invalid_logic: {
+              category: "invalid_logic",
+              topicId: "discrete-math-logic",
+              subject: "Discrete Mathematics",
+              status: "confirmed",
+              confidence: "high",
+              occurrences: 2,
+              distinctSessionIds: ["s1", "s2"],
+              lastSeenAt: 200,
+              lastResolvedAt: null,
+              consecutiveResolvedSessions: 0,
+            },
+            probability__wrong_formula: {
+              category: "wrong_formula",
+              topicId: "bayes-theorem",
+              subject: "Quantitative Methods",
+              status: "resolved",
+              confidence: "high",
+              occurrences: 1,
+              distinctSessionIds: ["s3"],
+              lastSeenAt: 100,
+              lastResolvedAt: 300,
+              consecutiveResolvedSessions: 2,
+            },
+          },
+        }),
+      };
+    });
+
+    renderProfile();
+
+    const growthRegion = await screen.findByRole("region", { name: "Growth and Focus Areas" });
+    expect(within(growthRegion).getByText("Logical Error")).toBeVisible();
+    expect(within(growthRegion).getByText("Recurring")).toBeVisible();
+    expect(within(growthRegion).getByText("Formula Selection Error")).toBeVisible();
+    expect(within(growthRegion).getByText("Resolved")).toBeVisible();
+
+    const consentSection = await screen.findByRole("region", { name: "Privacy and Pilot Consent" });
+    expect(within(consentSection).getByText(/v2026\.10/)).toBeVisible();
+    expect(within(consentSection).getByText(/Accepted/i)).toBeVisible();
+
+    fireEvent.click(within(consentSection).getByRole("button", { name: /view policy/i }));
+    expect(await screen.findByText("MINDGUIDE Pilot Privacy Notice")).toBeVisible();
+    expect(screen.getByText("Formative Socratic instruction.")).toBeVisible();
   });
 });
 

@@ -237,8 +237,6 @@ function classifyAuditEntry(row: LogEntry): Exclude<AuditCategoryFilter, "all"> 
   }
   if (
     action.includes("user") ||
-    action.includes("academicprofile") ||
-    action.includes("academic_profile") ||
     action.includes("profile")
   ) {
     return "account";

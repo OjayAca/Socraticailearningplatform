@@ -32,8 +32,6 @@ vi.mock("@/stores/auth-store", () => ({
     userProfile: {
       uid: "student-1",
       displayName: "Student",
-      academicProfileComplete: false,
-      academicProfile: null,
     },
     reloadProfile: vi.fn(),
   }),
@@ -43,8 +41,7 @@ vi.mock("@/app/components/StudentShell", () => ({
 }));
 
 async function openOwnProblem() {
-  fireEvent.click(await screen.findByRole("button", { name: /Quantitative Methods/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Own Problem" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Own Problem" }));
 }
 
 describe("SecureTaskStart photo and file problem extraction", () => {
@@ -109,29 +106,21 @@ describe("SecureTaskStart photo and file problem extraction", () => {
     await waitFor(() => {
       expect(mocks.extractProblemFromMedia).toHaveBeenCalledWith({
         file,
-        subjectId: "quantitative-methods",
       });
     });
 
     expect(await screen.findByText(/Problem extracted \(high confidence\)/)).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toHaveValue("Given f(x) = [math], find f(3).");
 
-    const startButton = screen.getByRole("button", { name: "Validate and start" });
+    const startButton = screen.getByRole("button", { name: "Start Session" });
     expect(startButton).not.toBeDisabled();
     fireEvent.click(startButton);
 
     await waitFor(() => {
-      expect(mocks.previewVerifiedProblem).toHaveBeenCalledWith({
-        subjectId: "quantitative-methods",
-        question: "Given f(x) = [math], find f(3).",
-        questionLatex: "x^{2}+2x+1",
-      });
       expect(mocks.startLearningSession).toHaveBeenCalledWith({
         mode: "free_form",
-        subjectId: "quantitative-methods",
         question: "Given f(x) = [math], find f(3).",
         questionLatex: "x^{2}+2x+1",
-        confirmationHash: "hash-123",
       });
     });
   });

@@ -33,6 +33,8 @@ describe("scoring context after corrected reasoning", () => {
       expect(sent.requiredEvidenceOptions.methodSelection).toEqual([acceptedId("method_selection")]);
       expect(sent.requiredEvidenceOptions.explanationQuality).toEqual([acceptedId("result_interpretation")]);
       expect(sent.requiredEvidenceOptions.logicalValidity).toContain(acceptedId("guided_computation_or_proof"));
+      expect(body.generationConfig.responseJsonSchema.properties.accuracy.properties.indicators).toBeDefined();
+      expect(body.generationConfig.responseJsonSchema.properties.accuracy.properties.score).toBeUndefined();
       expect(body.generationConfig.responseJsonSchema.properties.accuracy.properties.evidenceIds.items).toEqual({
         type: "string",
         enum: stageIds(["guided_computation_or_proof", "verification_and_checking"]),
@@ -110,5 +112,19 @@ describe("scoring context after corrected reasoning", () => {
       await expect(new GeminiTutor(env).generate(context)).rejects.toThrow("too long");
       expect(fetchMock).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("supports organic multi-stage demonstratedStages responses in requiredEvidenceOptions", () => {
+    const context: TutorContext = {
+      ...captured,
+      assessedResponses: [
+        { messageId: "m1_student", phase: "problem_understanding", demonstratedStages: ["problem_understanding", "method_selection"], status: "accepted" },
+        { messageId: "m2_student", phase: "guided_computation_or_proof", demonstratedStages: ["computation", "interpretation"], status: "accepted" },
+      ],
+    };
+    const sent = educationalContext(context);
+    expect(sent.requiredEvidenceOptions?.methodSelection).toEqual(["m1_student"]);
+    expect(sent.requiredEvidenceOptions?.accuracy).toEqual(["m2_student"]);
+    expect(sent.requiredEvidenceOptions?.explanationQuality).toEqual(["m2_student"]);
   });
 });

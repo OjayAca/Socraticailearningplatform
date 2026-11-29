@@ -23,13 +23,13 @@ import {
   getLearningCatalog,
   getPreparedTopicIds,
   startLearningSession,
-  previewVerifiedProblem,
 } from "@/lib/secure-api";
 import { secureErrorMessage } from "@/lib/secure-error";
 import { useAuthStore } from "@/stores/auth-store";
 import { MathInput } from "./MathInput";
 import { ProblemMediaCapture } from "./ProblemMediaCapture";
 import { customGuidance } from "@/lib/learning/custom-problem-config";
+import { hasMinimumOwnProblemContent } from "@/lib/learning/validation";
 import { StudentShell } from "./StudentShell";
 import { Alert } from "./ui/alert";
 import { ConfirmDialog } from "./ui/confirm-dialog";
@@ -139,7 +139,7 @@ export function SecureTaskStart() {
   }, [userId, loadAttempt]);
 
   useEffect(() => {
-    if (mode !== "curated") return;
+    if (mode !== "curated" || !subjectId) return;
     let active = true;
     getPreparedTopicIds(subjectId)
       .then((ids) => {
@@ -157,32 +157,49 @@ export function SecureTaskStart() {
   }, [mode, subjectId, availabilityAttempt]);
 
   const subjectTopics =
-    catalog?.topics.filter((topic) => topic.subjectId === subjectId) ?? [];
+    catalog?.topics.filter(
+      (topic) => !subjectId || topic.subjectId === subjectId,
+    ) ?? [];
   const topics = subjectTopics.filter(
-    (topic) => topic.ready && availableIds?.includes(topic.id),
+    (topic) =>
+      Boolean(subjectId) && topic.ready && availableIds?.includes(topic.id),
   );
   const selectedTopic = topics.find((topic) => topic.id === topicId);
   const recommendation =
     topicRecommendations[topicKey(selectedTopic?.name ?? "")];
   const difficulty = recommendation?.recommendedDifficulty ?? "Basic";
-  const examples = subjectTopics
-    .map((topic) => customGuidance(topic.id))
-    .filter((item) => !!item);
-  const trimmedQuestionLength = question.trim().length;
-  const hasInvalidMath = Boolean(questionLatex.trim() && mathSyntaxError);
+  const examples = Array.from(
+    new Map(
+      subjectTopics
+        .map((topic) => customGuidance(topic.id))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map((item) => [item.example, item]),
+    ).values(),
+  );
+  const trimmedQuestion = question.trim();
+  const trimmedLatex = questionLatex.trim();
+  const tooManyMathPlaceholders = question.split("[math]").length > 2;
+  const combinedProblemLength = tooManyMathPlaceholders
+    ? trimmedQuestion.length
+    : trimmedQuestion.includes("[math]")
+      ? trimmedQuestion.replace("[math]", () => trimmedLatex).trim().length
+      : [trimmedQuestion, trimmedLatex].filter(Boolean).join(" ").trim().length;
+  const hasMinimumContent = hasMinimumOwnProblemContent(question, questionLatex);
+  const hasInvalidMath = Boolean(trimmedLatex && mathSyntaxError);
   const canStart =
     mode === "curated"
-      ? !!selectedTopic
+      ? Boolean(subjectId && selectedTopic)
       : mode === "free_form" &&
-        trimmedQuestionLength >= 8 &&
+        hasMinimumContent &&
         questionLatex.length <= 2000 &&
         !hasInvalidMath;
   const hasUnsavedOwnProblem =
     mode === "free_form" &&
-    (trimmedQuestionLength > 0 || questionLatex.trim().length > 0);
+    (trimmedQuestion.length > 0 || trimmedLatex.length > 0);
 
   function applyModeChange(next: typeof mode) {
     setMode(next);
+    setSubjectId("");
     setTopicId("");
     setQuestion("");
     setQuestionLatex("");
@@ -205,8 +222,10 @@ export function SecureTaskStart() {
       setPendingResetAction({ type: "subject", nextSubjectId });
       return;
     }
-    applyModeChange(null);
     setSubjectId(nextSubjectId);
+    setTopicId("");
+    setAvailableIds(null);
+    setError(null);
   }
 
   function confirmPendingReset() {
@@ -214,8 +233,10 @@ export function SecureTaskStart() {
     if (pendingResetAction.type === "mode") {
       applyModeChange(pendingResetAction.next);
     } else {
-      applyModeChange(null);
       setSubjectId(pendingResetAction.nextSubjectId);
+      setTopicId("");
+      setAvailableIds(null);
+      setError(null);
     }
     setPendingResetAction(null);
   }
@@ -238,14 +259,13 @@ export function SecureTaskStart() {
   }
 
   async function begin() {
-    if (submitting.current || loading || !subjectId || !mode || !canStart)
-      return;
+    if (submitting.current || loading || !mode || !canStart) return;
+    if (mode === "curated" && !subjectId) return;
     submitting.current = true;
     setError(null);
     setLoading(true);
     try {
       const ownInput = {
-        subjectId,
         question: question.trim(),
         ...(questionLatex ? { questionLatex } : {}),
       };
@@ -259,8 +279,6 @@ export function SecureTaskStart() {
           : await startLearningSession({
               mode,
               ...ownInput,
-              confirmationHash: (await previewVerifiedProblem(ownInput))
-                .confirmationHash,
             });
       navigate(`/session/${result.session.id}/learn`);
     } catch (cause) {
@@ -362,17 +380,51 @@ export function SecureTaskStart() {
             Start a secure MINDGUIDE session
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Select a subject, pick a problem format, and enter your guided
-            reasoning workspace.
+            Choose a prepared problem or enter any Quantitative Methods or
+            Discrete Mathematics problem in your own words.
           </p>
         </div>
 
         {catalog && catalog.subjects.length > 0 && (
+          <section aria-labelledby="step-mode-heading">
+            <p className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+              {mode === "curated" ? "Step 1 of 3" : "Step 1 of 2"}
+            </p>
+            <h2
+              id="step-mode-heading"
+              className="text-lg font-bold text-slate-950 dark:text-white"
+            >
+              Choose a problem type
+            </h2>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <ModeButton
+                active={mode === "curated"}
+                disabled={loading}
+                onClick={() => requestModeChange("curated")}
+                icon={<BookOpen aria-hidden="true" className="mx-auto mb-2 h-5 w-5" />}
+                label="Prepared Problem"
+              />
+              <ModeButton
+                active={mode === "free_form"}
+                disabled={loading}
+                onClick={() => requestModeChange("free_form")}
+                icon={
+                  <CheckCircle2 aria-hidden="true" className="mx-auto mb-2 h-5 w-5" />
+                }
+                label="Own Problem"
+              />
+            </div>
+          </section>
+        )}
+
+        {!catalog?.subjects.length && <p>No approved topics are available yet.</p>}
+
+        {catalog && catalog.subjects.length > 0 && mode === "curated" && (
           <section aria-labelledby="step-subject-heading">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-                  Step 1 of 3
+                  Step 2 of 3
                 </p>
                 <h2
                   id="step-subject-heading"
@@ -452,50 +504,16 @@ export function SecureTaskStart() {
           </section>
         )}
 
-        {!catalog?.subjects.length && <p>No approved topics are available yet.</p>}
-
-        {subjectId && (
-          <section aria-labelledby="step-mode-heading">
-            <p className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-              Step 2 of 3
-            </p>
-            <h2
-              id="step-mode-heading"
-              className="text-lg font-bold text-slate-950 dark:text-white"
-            >
-              Choose a problem type
-            </h2>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <ModeButton
-                active={mode === "curated"}
-                disabled={loading}
-                onClick={() => requestModeChange("curated")}
-                icon={<BookOpen aria-hidden="true" className="mx-auto mb-2 h-5 w-5" />}
-                label="Prepared Problem"
-              />
-              <ModeButton
-                active={mode === "free_form"}
-                disabled={loading}
-                onClick={() => requestModeChange("free_form")}
-                icon={
-                  <CheckCircle2 aria-hidden="true" className="mx-auto mb-2 h-5 w-5" />
-                }
-                label="Own Problem"
-              />
-            </div>
-          </section>
-        )}
-
-        {mode && (
+        {((mode === "curated" && Boolean(subjectId)) || mode === "free_form") && (
           <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900/80">
             <div>
               <p className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-                Step 3 of 3
+                {mode === "curated" ? "Step 3 of 3" : "Step 2 of 2"}
               </p>
               <h2 className="text-lg font-bold text-slate-950 dark:text-white">
                 {mode === "curated"
                   ? "Select topic and enter session"
-                  : "Enter your problem and validate"}
+                  : "Enter your problem"}
               </h2>
             </div>
 
@@ -610,12 +628,10 @@ export function SecureTaskStart() {
                     setError(null);
                   }}
                   onSyntaxError={setMathSyntaxError}
-                  explanationPlaceholder={examples[0]?.example}
-                  notationHint="For optional notation, place [math] once in your problem where the expression belongs."
+                  explanationPlaceholder=""
+                  notationHint="Optional: add equations or symbols here—no special formatting needed."
                   notationHeaderActions={
                     <ProblemMediaCapture
-                      key={subjectId}
-                      subjectId={subjectId}
                       disabled={loading}
                       onExtracted={({ plainText, latex }) => {
                         setQuestion(plainText);
@@ -626,28 +642,33 @@ export function SecureTaskStart() {
                     />
                   }
                 />
-                {trimmedQuestionLength > 0 && trimmedQuestionLength < 8 && (
+                {tooManyMathPlaceholders && (
+                  <Alert tone="error">
+                    Place [math] at most once in your problem where the notation belongs.
+                  </Alert>
+                )}
+                {combinedProblemLength > 0 && !hasMinimumContent && !tooManyMathPlaceholders && (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Enter at least {8 - trimmedQuestionLength} more character
-                    {8 - trimmedQuestionLength === 1 ? "" : "s"} (
-                    {trimmedQuestionLength}/8 minimum).
+                    Enter at least {4 - combinedProblemLength} more character
+                    {4 - combinedProblemLength === 1 ? "" : "s"} (
+                    {combinedProblemLength}/4 minimum).
                   </p>
                 )}
                 {examples.length > 0 && (
                   <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-sm dark:border-slate-800 dark:bg-slate-950/50">
                     <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
-                      Supported formats and examples
+                      Example ideas (no special format needed)
                     </summary>
+                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                      Write your problem however you normally would—MINDGUIDE will analyze it and guide you step by step.
+                    </p>
                     <ul className="mt-2 ml-5 list-disc space-y-2 text-slate-600 dark:text-slate-400">
                       {examples.map((item) => (
                         <li key={item.example}>
                           <strong className="text-slate-900 dark:text-slate-200">
-                            {item.types}
-                          </strong>
-                          <br />
+                            {item.types}:
+                          </strong>{" "}
                           {item.example}
-                          <br />
-                          {item.limitation}
                         </li>
                       ))}
                     </ul>
@@ -674,10 +695,10 @@ export function SecureTaskStart() {
               )}
               <span>
                 {loading
-                  ? "Starting secure session..."
-                  : mode === "curated"
-                    ? "Start Session"
-                    : "Validate and start"}
+                  ? mode === "free_form"
+                    ? "Analyzing problem and starting session..."
+                    : "Starting secure session..."
+                  : "Start Session"}
               </span>
               {!loading && <ArrowRight aria-hidden="true" className="h-4 w-4" />}
             </button>

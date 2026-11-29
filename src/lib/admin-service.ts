@@ -156,20 +156,6 @@ export async function adminOperation(name: string, input: any): Promise<any> {
     return input.output === "csv" ? { ...result, output: "csv", csv: toCsv(result.rows, reportHeaders(input.kind)), filename: `mindguide-${input.kind}.csv` } : { ...result, output: "print" };
   }
   if (name === "adminDeleteUser") throw new Error(consoleMessage);
-  if (name === "adminEditAcademicProfile") {
-    const ref = doc(db, "users", input.userId);
-    const auditRef = doc(db, "audit_logs", `academic_profile_${input.requestId}`);
-    return runTransaction(db, async tx => {
-      const [user, prior] = await Promise.all([tx.get(ref), tx.get(auditRef)]);
-      if (!user.exists() || user.get("role") !== "student" || user.get("status") === "anonymized") throw new Error("Choose an existing, non-anonymized learner.");
-      const previous = user.get("academicProfile");
-      if (!previous || typeof previous !== "object") throw new Error("The learner needs an existing academic profile before these fields can be edited.");
-      if (prior.exists()) throw new Error("This profile edit was already recorded. Reload the profile before editing again.");
-      tx.update(ref, { academicProfile:{...previous, course:input.course, yearLevel:input.yearLevel, section:input.section}, lastAcademicProfileEdit: auditRef.id, updatedAt:serverTimestamp() });
-      tx.set(auditRef, {actorId:currentUser().uid, action:name, target:ref.path, reason:input.reason, fields:["course", "yearLevel", "section"], createdAt:serverTimestamp()});
-      return { userId:input.userId };
-    });
-  }
   if (name === "adminManageUser") {
     if (["promote", "demote", "anonymize", "reset_access"].includes(input.action)) throw new Error(consoleMessage);
     const statuses: Record<string, string> = { suspend: "suspended", activate: "active", deactivate: "deactivated" };

@@ -13,6 +13,20 @@ import { REASONING_PHASES } from "@mindguide/contracts";
 import { MemoryStore } from "../helpers/memory-learning-store";
 const env={GEMINI_API_KEY:"unit-test-only",AI_ENABLED:"true",AI_FREE_TIER_CONFIRMED:"true",GEMINI_MODEL:"gemini-3.6-flash",GEMINI_RPM:"100",GEMINI_TPM:"10000000",GEMINI_RPD:"1000"} as Env;
 const response=(overrides:Partial<Turn>={}):Turn=>({feedback:"Your reasoning identifies the target.",question:"Which information is given?",accepted:false,confidence:"high",category:"none",evidence:["Student identifies the target quantity."],intent:"answer",leaksSolution:false,...overrides});
+const fullScorePayload = (
+  evidenceIds: string[],
+  overrides: Partial<Record<"accuracy" | "logicalValidity" | "methodSelection" | "explanationQuality", Record<string, unknown>>> = {},
+): Score => {
+  const base = { evidence: ["Saved learner reasoning"], evidenceIds, reason: "Supported", improvementAdvice: "None", confidence: "high" as const };
+  return {
+    accuracy: { ...base, indicators: { mathematicalExecution: "full", intermediateSteps: "full", notationAndPrecision: "full" }, ...overrides.accuracy },
+    logicalValidity: { ...base, indicators: { stepSoundness: "full", assumptionsSupported: "full", explicitVerification: "full" }, ...overrides.logicalValidity },
+    methodSelection: { ...base, indicators: { methodAppropriateness: "full", preconditionsLinked: "full", domainAwareness: "full" }, ...overrides.methodSelection },
+    explanationQuality: { ...base, indicators: { contextualMeaning: "full", unitsAndScope: "full", limitationsOrNuance: "full" }, ...overrides.explanationQuality },
+    feedback: "Formative assessment",
+    solution: { method: "Mean", justification: "Equal weight", steps: ["Sum and divide"], answer: "8", verification: "Check 3*8=24", interpretation: "Average is 8." },
+  } as Score;
+};
 let db:MemoryStore, generate:ReturnType<typeof vi.fn>, service:LearningService;
 const baseReference={answerSpecification:{kind:"number",value:8},expectedConcepts:["mean"],solutionSteps:["Sum and divide by the count."],finalAnswer:"8",interpretation:"The average is 8.",problemVersion:1,validationRecordId:"approval"};
 beforeEach(()=>{
@@ -49,11 +63,13 @@ describe("AI session authority and recovery",()=>{
     expect(first.session.diagnosisSummary).toEqual([]);
     const help={sessionId:session.id,revision:first.session.revision,expectedPhase:"method_selection",response:{plainText:"I don’t know, can you help?"},requestId:crypto.randomUUID()};
     const calls=generate.mock.calls.length;
+    generate.mockResolvedValueOnce(response({intent:"help",message:"Think about who is included in the dataset: is it the **whole group** or just a subset?"}));
     const hint=await service.operation("evaluatePhaseResponse",help);
     expect(await service.operation("evaluatePhaseResponse",help)).toEqual(hint);
     expect(hint.session.responseCount).toBe(first.session.responseCount);
     expect(hint.session.supportHistory).toHaveLength(1);
-    expect(generate).toHaveBeenCalledTimes(calls);
+    expect(hint.tutorMessage.text).toContain("whole group");
+    expect(generate).toHaveBeenCalledTimes(calls + 1);
     service=new LearningService(db,{generate} as Tutor,env,"alice");
     generate.mockImplementation(async ctx=>{
       expect(educationalContext(ctx).stageEvidence.method_selection).toMatchObject({demonstrated:[partial],missingCriterion:"formula_theorem_justification"});
@@ -64,16 +80,24 @@ describe("AI session authority and recovery",()=>{
     expect(complete.session.currentStage).toBe("computation");
     expect(complete.tutorMessage.text).toContain("every member");
   });
-  it("diagnoses the group-size misconception and switches to a smaller task on repeated difficulty",async()=>{
+  it("diagnoses the group-size misconception cleanly and adapts promptAdjustment without clobbering Gemini dialogue",async()=>{
     const session=await varianceMethod(), claim="Because it is used when there are only a few numbers.";
+    generate.mockResolvedValueOnce(response({
+      accepted:false,
+      outcome:"incorrect",
+      category:"conceptual_error",
+      incorrectStep:claim,
+      explanation:"Group size does not determine population vs. sample.",
+      recommendedAction:"Check whether every member of the group is included.",
+      message:"Even a tiny dataset can be an entire **population** or a **sample**—size alone doesn't tell us which. Who does this dataset cover?",
+      question:"Who does this dataset cover?",
+    }));
     const wrong=await submitText(session,claim);
-    expect(wrong.evaluation).toMatchObject({outcome:"incorrect",source:"deterministic"});
+    expect(wrong.evaluation).toMatchObject({outcome:"incorrect",source:"ai"});
     expect(wrong.diagnosis).toMatchObject({category:"conceptual_error",incorrectStep:claim});
-    const again=await submitText(wrong.session,claim);
-    expect(again.session.currentStage).toBe("method_selection");
-    expect(again.nextPrompt).not.toBe(wrong.nextPrompt);
-    expect(again.session.supportHistory.at(-1).level).toBe("stronger_hint");
-    expect(again.tutorMessage.text).toContain("whole group");
+    expect(wrong.session.promptAdjustment).toBe("simplify");
+    expect(wrong.tutorMessage.text).toContain("size alone doesn't tell us which");
+    expect(wrong.session.currentStage).toBe("method_selection");
   });
   it("asks for clarification on an irrelevant reply without crediting it or diagnosing a mistake",async()=>{
     const session=await varianceMethod();
@@ -93,14 +117,15 @@ describe("AI session authority and recovery",()=>{
     expect(verifiedConceptTurn("union","problem_understanding",{plainText:"Find the union of the two sets",latex:"A\\cap B"})).toBeUndefined();
     expect(verifiedConceptTurn("population variance","method_selection",{plainText:"There are only a few numbers, but the size is irrelevant."})).toBeUndefined();
   });
-  it("bounds a premature calculation opening to understanding without accepting evidence", async () => {
-    generate.mockResolvedValue(response({accepted:true, question:"What is the sum of the given values?"}));
+  it("preserves a natural Guided Learning opening without accepting evidence or falling back to a canned template", async () => {
+    const richOpening = "Let's explore how **central tendency** summarizes `4, 8, 12`.\n\nWhen you hear *average* here, what idea comes to mind first?";
+    generate.mockResolvedValue(response({accepted:true, message:richOpening, question:"When you hear average here, what idea comes to mind first?"}));
     const result = await start();
     expect(result.session.currentPhase).toBe("problem_understanding");
-    expect(result.session.currentPrompt).toBe("In your own words, what do you need to find, and which given information helps you find it?");
+    expect(result.tutorMessage.text).toBe(richOpening);
+    expect(result.tutorMessage.text).not.toContain("In your own words, what do you need to find");
     expect(result.session.responseCount).toBe(0);
     expect((await db.get(`sessions/${result.session.id}`)).data.gateStates.problem_understanding.status).not.toBe("accepted");
-    expect(result.tutorMessage.text).not.toContain("sum");
     expect(generate).toHaveBeenCalledOnce();
   });
   it.each(["mean", "logic", "own mean"])("reassesses conflicting intent through the complete %s workflow and persists one scorecard", async kind => {
@@ -133,16 +158,19 @@ describe("AI session authority and recovery",()=>{
     expect(session.currentPhase).toBe("verification_and_checking");
     const done=await submit(logic ? "The conjunction is false because q is false; the truth table requires both to be true." : "The mean is 6: sharing the total equally gives 6 per observation. Checking 6 times 3 gives 18.",true,true);
     expect(done.session.currentPhase).toBe("controlled_solution_release");
-    expect(done.tutorMessage.text).toContain("All four stages are complete");
+    expect(done.tutorMessage.text).toContain("View step-by-step solution");
     expect(done.session.scorecard).toBeNull();
     const saved=(await db.get(`sessions/${session.id}`)).data;
     expect(REASONING_PHASES.every(p=>saved.gateStates[p].status === "accepted")).toBe(true);
     const ids=(await db.query(`sessions/${session.id}/responses`)).filter(d=>d.data.evaluation.status==="accepted").map(d=>`${d.path.split('/').at(-1)}_student`);
-    const criterion={score:20,evidence:["Saved learner reasoning"],evidenceIds:ids,reason:"Supported",improvementAdvice:"Explain clearly",confidence:"high"};
-    generate.mockResolvedValue({accuracy:criterion,logicalValidity:criterion,methodSelection:criterion,explanationQuality:criterion,feedback:"Formative assessment",solution:{method:"Verified method",justification:"Given conditions",steps:["Apply the method"],answer:finalAnswer,verification:"Check the result",interpretation:"Answer in context"}});
+    const baseScore = fullScorePayload(ids);
+    generate.mockResolvedValue({ ...baseScore, solution: { method: "Verified method", justification: "Given conditions", steps: ["Apply the method"], answer: finalAnswer, verification: "Check the result", interpretation: "Answer in context" } });
     const reveal={sessionId:session.id,revision:session.revision,requestId:crypto.randomUUID()};
     const scored=await service.operation("finalizeScorecard",reveal);
-    expect(scored.session.scorecard.total).toBe(80);
+    expect(scored.session.scorecard.criteria.accuracy.score).toBe(20);
+    expect(scored.session.scorecard.criteria.logicalValidity.score).toBe(21);
+    expect(scored.session.scorecard.total).toBe(91);
+    expect(scored.session.scorecard.rubricVersion).toBe("structured-rubric-v3");
     expect(await service.operation("finalizeScorecard",reveal)).toEqual(scored);
     expect(await db.query(`sessions/${session.id}/scorecards`)).toHaveLength(1);
     const finish={sessionId:session.id,revision:scored.session.revision,requestId:crypto.randomUUID()};
@@ -181,18 +209,21 @@ describe("AI session authority and recovery",()=>{
     expect(result.tutorMessage.text).not.toContain("Everything is complete");
   });
 
-  it.each(["problem_understanding","method_selection","guided_computation_or_proof","result_interpretation"])("bounds hints to %s without granting evidence", async phase => {
+  it.each(["problem_understanding","method_selection","guided_computation_or_proof","result_interpretation"])("routes hints in %s through Gemini with silent leak retry and without granting evidence", async phase => {
     let {session}=await start();
     const stored=(await db.get(`sessions/${session.id}`)).data;
-    db.put(`sessions/${session.id}`,{...stored,currentPhase:phase,allowedSupport:["targeted_hint"]});
-    generate.mockResolvedValue(response({accepted:true,question:"What is 4 + 6 + 8?",feedback:"Your method is correct."}));
+    db.put(`sessions/${session.id}`,{...stored,currentPhase:phase,allowedSupport:["socratic_prompt","targeted_hint","stronger_hint","partial_step"]});
+    generate
+      .mockResolvedValueOnce(response({accepted:true,message:"The final answer is 8.",question:"The final answer is 8."}))
+      .mockResolvedValueOnce(response({accepted:true,intent:"help",message:"Think of balancing the values equally—for a smaller example like `2` and `6`, the balance point is `4`. How would you apply that idea here?",question:"How would you apply that idea here?"}));
     const result=await service.operation("requestSessionSupport",{sessionId:session.id,revision:session.revision,requestedLevel:"targeted_hint",requestId:crypto.randomUUID()});
     session=result.session;
     expect(session.currentPhase).toBe(phase);
     expect(session.responseCount).toBe(0);
     expect(session.supportHistory.at(-1).phase).toBe(phase);
-    expect(session.supportHistory.at(-1).content.join(" ")).not.toContain("4 + 6 + 8");
-    if(phase==="result_interpretation") expect(result.tutorMessage.text).toContain("what it represents");
+    expect(session.supportHistory.at(-1).content.join(" ")).toContain("balancing the values equally");
+    expect(session.supportHistory.at(-1).content.join(" ")).not.toContain("final answer is 8");
+    expect(generate.mock.calls.at(-1)![0]).toMatchObject({intent:"help",supportLevel:"targeted_hint",avoidAnswerLeak:true});
   });
   it.each(["invented", "assistant", "wrong_stage", "wrong_solution", "low_confidence", "quota"])("preserves reasoning on failed reveal: %s, then recovers the same request", async failure => {
     let {session} = await start();
@@ -203,8 +234,14 @@ describe("AI session authority and recovery",()=>{
     const messages = await db.query(`sessions/${session.id}/messages`);
     const studentIds = messages.filter(m=>m.data.role === "student").map(m=>m.data.id);
     const tutorId = messages.find(m=>m.data.role === "assistant")!.data.id;
-    const criterion={score:20,evidence:["learner work"],evidenceIds:studentIds,reason:"Supported",improvementAdvice:"Explain units",confidence:"high"};
-    const good={accuracy:criterion,logicalValidity:criterion,methodSelection:criterion,explanationQuality:criterion,feedback:"Reasoning assessed",solution:{method:"Mean",justification:"Equal weighting",steps:["Sum and divide"],answer:"8",verification:"Recompute",interpretation:"Average value"}};
+    const good = fullScorePayload(studentIds, {
+      accuracy: { evidence: ["learner work"], improvementAdvice: "Explain units" },
+      logicalValidity: { evidence: ["learner work"], improvementAdvice: "Explain units" },
+      methodSelection: { evidence: ["learner work"], improvementAdvice: "Explain units" },
+      explanationQuality: { evidence: ["learner work"], improvementAdvice: "Explain units" },
+    });
+    good.feedback = "Reasoning assessed";
+    good.solution = {method:"Mean",justification:"Equal weighting",steps:["Sum and divide"],answer:"8",verification:"Recompute",interpretation:"Average value"};
     const bad=structuredClone(good);
     if(failure === "invented") bad.accuracy.evidenceIds=["final_answer"];
     if(failure === "assistant") bad.accuracy.evidenceIds=[tutorId];
@@ -386,25 +423,18 @@ describe("AI session authority and recovery",()=>{
     expect(result.session.currentPhase).toBe(session.currentPhase);
     expect((await db.get(`sessions/${session.id}`)).data.gateStates.problem_understanding.attemptCount).toBe(0);
   });
-  it("gates Level 1-3 hints on learner attempts without marking help as a failed answer",async()=>{
-    let {session}=await start();generate.mockResolvedValue(response({intent:"help"}));
+  it("keeps hints always available via Gemini without marking help as a failed attempt",async()=>{
+    let {session}=await start();
+    expect(session.allowedSupport).toEqual(["socratic_prompt","targeted_hint","stronger_hint","partial_step"]);
+    generate.mockResolvedValue(response({intent:"help",message:"Think about what all three numbers share equally. What operation combines them?"}));
     ({session}=await answer(session,"help"));
-    expect(session.allowedSupport).toEqual(["socratic_prompt"]);
     expect(session.responseCount).toBe(0);
-    expect(session.supportHistory.at(-1).level).toBe("socratic_prompt");
+    expect(session.supportHistory.at(-1).level).toBe("targeted_hint");
 
     generate.mockResolvedValue(response({accepted:false,outcome:"incorrect",category:"conceptual_error",evidence:["Wrong goal"]}));
     ({session}=await answer(session,"answer"));
-    expect(session.allowedSupport).toContain("targeted_hint");
-    expect(session.allowedSupport).not.toContain("stronger_hint");
-
-    generate.mockResolvedValue(response({accepted:false,outcome:"incorrect",category:"conceptual_error",evidence:["Still wrong"]}));
-    ({session}=await answer(session,"answer"));
-    expect(session.allowedSupport).toContain("stronger_hint");
-
-    generate.mockResolvedValue(response({accepted:false,outcome:"incorrect",category:"conceptual_error",evidence:["Third slip"]}));
-    ({session}=await answer(session,"answer"));
-    expect(session.allowedSupport).toContain("partial_step");
+    expect(session.responseCount).toBe(1);
+    expect(session.allowedSupport).toEqual(["socratic_prompt","targeted_hint","stronger_hint","partial_step"]);
   });
   it("replays a duplicate request without a second model call",async()=>{
     const {session}=await start();const requestId=crypto.randomUUID();const first=await answer(session,"answer",requestId);const calls=generate.mock.calls.length;
@@ -479,11 +509,17 @@ describe("AI session authority and recovery",()=>{
       db.put(`sessions/${session.id}/messages/${id}`,{id,role:"student",phase,text,createdAt:new Date()});
       db.put(`sessions/${session.id}/responses/${id.replace(/_student$/,"")}`,{phase,response:{plainText:text},evaluation:{status:"accepted"},createdAt:new Date()});
     }
-    const criterion={score:20,evidence:["Student response: sum and divide"],evidenceIds:["method_student","computation_student","interpretation_student"],reason:"Appropriate method",improvementAdvice:"Explain the equal weights",confidence:"high"};
-    const score={accuracy:criterion,logicalValidity:criterion,methodSelection:criterion,explanationQuality:criterion,feedback:"Strong method; explain the conditions.",solution:{method:"Mean",justification:"Equal-weight observations",steps:["Add and divide by three"],answer:"8",verification:"Recompute the total",interpretation:"Average value is 8"}} as Score;
+    const score = fullScorePayload(["method_student","computation_student","interpretation_student"], {
+      accuracy: { evidence: ["Student response: sum and divide"], reason: "Appropriate method", improvementAdvice: "Explain the equal weights" },
+      logicalValidity: { indicators: { stepSoundness: "full", assumptionsSupported: "full", explicitVerification: "none" }, evidence: ["Student response: sum and divide"], reason: "No explicit verification", improvementAdvice: "Verify the answer" },
+      methodSelection: { indicators: { methodAppropriateness: "full", preconditionsLinked: "partial", domainAwareness: "full" }, evidence: ["Student response: sum and divide"], reason: "Appropriate method", improvementAdvice: "Explain the equal weights" },
+      explanationQuality: { indicators: { contextualMeaning: "full", unitsAndScope: "full", limitationsOrNuance: "none" }, evidence: ["Student response: sum and divide"], reason: "Brief interpretation", improvementAdvice: "Note limitations" },
+    });
+    score.feedback = "Strong method; explain the conditions.";
     generate.mockResolvedValue(score);const finished=await service.operation("finalizeScorecard",{sessionId:session.id,revision:session.revision,requestId:crypto.randomUUID()});session=finished.session;
-    // logicalValidity capped at 16 (no explicit check) and explanationQuality capped at 18 (<12 words)
-    expect(session.scorecard.total).toBe(74);expect(session.releasedSolution.answer).toBe("8");
+    // deterministic scores: accuracy 25 + logicalValidity 16 (no explicit verification) + methodSelection 20 + explanationQuality 20 = 81
+    expect(session.scorecard.criteria.logicalValidity.score).toBe(16);
+    expect(session.scorecard.total).toBe(81);expect(session.releasedSolution.answer).toBe("8");
     const input={sessionId:session.id,revision:session.revision,requestId:crypto.randomUUID()};await service.operation("submitLearningSession",input);await service.operation("submitLearningSession",input);
     expect((await db.get("learning_progress/alice")).data.sessionsCompleted).toBe(1);
   });
@@ -500,8 +536,7 @@ describe("AI session authority and recovery",()=>{
     for (const phase of REASONING_PHASES) expect(session.gates[phase].status).toBe("accepted");
     expect((await db.get(`sessions/${session.id}`)).data.draft).toBeNull();
     const learnerMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m=>m.data.role === "student");
-    const criterion={score:20,evidence:["Saved learner reasoning"],evidenceIds:learnerMessages.map(m=>m.data.id),reason:"Appropriate method",improvementAdvice:"State the units",confidence:"high"};
-    generate.mockResolvedValue({accuracy:criterion,logicalValidity:criterion,methodSelection:criterion,explanationQuality:criterion,feedback:"Sound reasoning",solution:{method:"Mean",justification:"Equal weights",steps:["Add and divide"],answer:"8",verification:"Recompute",interpretation:"The average is 8"}});
+    generate.mockResolvedValue(fullScorePayload(learnerMessages.map(m=>m.data.id)));
     ({session}=await service.operation("finalizeScorecard",{sessionId:session.id,revision:session.revision,requestId:crypto.randomUUID()}));
     const input={sessionId:session.id,revision:session.revision,requestId:crypto.randomUUID()};
     await service.operation("submitLearningSession",input);
@@ -530,25 +565,34 @@ describe("core feature completion regressions",()=>{
     db.put("problem_scoring/second",{...baseReference,validationRecordId:"second-approval"});
     expect((await start()).session.problemId).toBe("second");
   });
-  it("does not accept a final answer alone even when the provider says accepted",async()=>{
+  it("passes bare-answer check to Gemini and preserves skipped_reasoning guidance without clobbering Gemini dialogue",async()=>{
     const {session}=await start();
     db.put(`sessions/${session.id}`,{...(await db.get(`sessions/${session.id}`)).data,currentPhase:"guided_computation_or_proof"});
-    generate.mockResolvedValue(response({accepted:true}));
+    const barePrompt="You gave 8—walk me through how you calculated that step by step.";
+    generate.mockResolvedValue(response({accepted:false,outcome:"correct_incomplete",category:"skipped_reasoning",missingCriterion:"guided_computation_or_proof",evidence:["8"],message:barePrompt,question:"How did you calculate 8?"}));
     const result=await service.operation("evaluatePhaseResponse",{sessionId:session.id,revision:session.revision,expectedPhase:"guided_computation_or_proof",response:{plainText:"8"},requestId:crypto.randomUUID()});
+    expect(generate.mock.calls.at(-1)![0].deterministicChecks.isBareAnswer).toBe(true);
     expect(result.session.currentPhase).toBe("guided_computation_or_proof");
     expect(result.diagnosis.category).toBe("skipped_reasoning");
+    expect(result.tutorMessage.text).toBe(barePrompt);
     expect(result.session.releasedSolution).toBeNull();
   });
-  it("overrides generic AI diagnosis for the exact QM-07-B01 signed-square failure",async()=>{
+  it("passes QM-07-B01 signed-square check to Gemini and records computational_error while preserving Gemini dialogue",async()=>{
     db.put("problems/problem",{...(await db.get("problems/problem")).data,problemText:"Let f(x)=x². Find its image and preimage."});
     db.put("problem_scoring/problem",{...baseReference,answerSpecification:{kind:"proof",conclusion:"Image and preimage",requirements:["Check each mapping"]}});
     const {session}=await start();
     db.put(`sessions/${session.id}`,{...(await db.get(`sessions/${session.id}`)).data,currentPhase:"guided_computation_or_proof"});
-    generate.mockResolvedValue(response({confidence:"low"}));
+    const geminiMsg="Check what happens when you square a negative number—what is $(-2) \\times (-2)$?";
+    generate.mockResolvedValue(response({confidence:"low",message:geminiMsg,question:"What is (-2) * (-2)?"}));
     const requestId=crypto.randomUUID();
     const result=await service.operation("evaluatePhaseResponse",{sessionId:session.id,revision:session.revision,expectedPhase:"guided_computation_or_proof",response:{plainText:"f(-2)=-4 and f(-1)=-1"},requestId});
+    expect(generate.mock.calls.at(-1)![0].deterministicChecks.arithmeticError).toMatchObject({
+      incorrectStep:"f(-2)=-4",
+      correctivePrompt:expect.stringContaining("two identical factors"),
+    });
     expect(result.diagnosis).toMatchObject({category:"computational_error",incorrectStep:"f(-2)=-4",confidence:"high",source:"hybrid"});
-    expect(result.nextPrompt).toContain("two identical factors");
+    expect(result.nextPrompt).toBe("What is (-2) * (-2)?");
+    expect(result.tutorMessage.text).toBe(geminiMsg);
     expect((await db.get(`sessions/${session.id}/responses/${requestId}`)).data.diagnosis).toEqual(result.diagnosis);
   });
   it.each(["wrong_formula","procedural_error","invalid_logic","skipped_reasoning","weak_justification","incorrect_interpretation","theorem_condition_violation","unrecognized_alternative"] as const)("persists structured %s without advancing",async category=>{
@@ -590,12 +634,10 @@ describe("core feature completion regressions",()=>{
       response: { plainText: "Checking: 8 * 3 = 24. The answer is 8." }, requestId: crypto.randomUUID(),
     }));
     const learnerMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m => m.data.role === "student");
-    const full = { score: 25, evidence: ["Saved work"], evidenceIds: learnerMessages.map(m => m.data.id), reason: "Complete", improvementAdvice: "None", confidence: "high" };
-    generate.mockResolvedValue({
-      accuracy: { ...full }, logicalValidity: { ...full }, methodSelection: { ...full }, explanationQuality: { ...full },
-      feedback: "Completed",
-      solution: { method: "Mean", justification: "Equal weight", steps: ["Sum and divide"], answer: "8", verification: "Check 3*8=24", interpretation: "Average is 8." },
-    });
+    generate.mockResolvedValue(fullScorePayload(learnerMessages.map(m => m.data.id), {
+      accuracy: { indicators: { mathematicalExecution: "full", intermediateSteps: "none", notationAndPrecision: "full" } },
+      explanationQuality: { indicators: { contextualMeaning: "none", unitsAndScope: "none", limitationsOrNuance: "none" } },
+    }));
     const scored = await service.operation("finalizeScorecard", { sessionId: session.id, revision: session.revision, requestId: crypto.randomUUID() });
     expect(scored.session.scorecard.criteria.explanationQuality.score).toBeLessThanOrEqual(10);
     expect(scored.session.scorecard.criteria.accuracy.score).toBeLessThanOrEqual(20);
@@ -622,17 +664,12 @@ describe("core feature completion regressions",()=>{
       response: { plainText: "The mean of 8 represents the equal-share value per observation across the three data points, though it summarizes center rather than individual spread." }, requestId: crypto.randomUUID(),
     }));
     const learnerMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m => m.data.role === "student");
-    const full = { score: 25, evidence: ["Saved work"], evidenceIds: learnerMessages.map(m => m.data.id), reason: "Thorough", improvementAdvice: "None", confidence: "high" };
-    generate.mockResolvedValue({
-      accuracy: { ...full }, logicalValidity: { ...full }, methodSelection: { ...full }, explanationQuality: { ...full },
-      feedback: "Thorough unassisted mastery",
-      solution: { method: "Mean", justification: "Equal weight", steps: ["Sum and divide"], answer: "8", verification: "Check 3*8=24", interpretation: "Average is 8." },
-    });
+    generate.mockResolvedValue(fullScorePayload(learnerMessages.map(m => m.data.id)));
     const scored = await service.operation("finalizeScorecard", { sessionId: session.id, revision: session.revision, requestId: crypto.randomUUID() });
     expect(scored.session.scorecard.total).toBe(100);
   });
 
-  it("holds a bare or filler-wrapped method name in method_selection until semantic conditions are justified and adapts promptAdjustment", async () => {
+  it("passes bare method-name check to Gemini in method_selection, preserves Gemini guidance, and adapts promptAdjustment", async () => {
     db.put("problem_scoring/problem", {
       ...baseReference,
       requiredFormula: "mean",
@@ -640,16 +677,27 @@ describe("core feature completion regressions",()=>{
     });
     const { session } = await start();
     db.put(`sessions/${session.id}`, { ...(await db.get(`sessions/${session.id}`)).data, currentPhase: "method_selection" });
-    generate.mockResolvedValue(response({ accepted: true }));
+    const methodPrompt = "Good choice naming the **mean**! What condition on the observations makes the arithmetic mean valid here?";
+    generate.mockResolvedValueOnce(response({
+      accepted: false,
+      outcome: "correct_incomplete",
+      category: "weak_justification",
+      missingCriterion: "formula_theorem_justification",
+      evidence: ["I will use the mean formula"],
+      message: methodPrompt,
+      question: "What condition on the observations makes the arithmetic mean valid here?",
+    }));
     const filler = await service.operation("evaluatePhaseResponse", {
       sessionId: session.id, revision: session.revision, expectedPhase: "method_selection",
       response: { plainText: "I will use the mean formula" }, requestId: crypto.randomUUID(),
     });
+    expect(generate.mock.calls.at(-1)![0].deterministicChecks.isBareMethodName).toBe(true);
     expect(filler.session.currentPhase).toBe("method_selection");
     expect(filler.diagnosis.category).toBe("weak_justification");
     expect(filler.session.promptAdjustment).toBe("simplify");
-    expect(filler.tutorMessage.text).toContain("conditions apply");
+    expect(filler.tutorMessage.text).toBe(methodPrompt);
 
+    generate.mockResolvedValueOnce(response({ accepted: true, evidence: ["equal weights"] }));
     const semantic = await service.operation("evaluatePhaseResponse", {
       sessionId: filler.session.id, revision: filler.session.revision, expectedPhase: "method_selection",
       response: { plainText: "equal weights" }, requestId: crypto.randomUUID(),
@@ -693,22 +741,13 @@ describe("core feature completion regressions",()=>{
       response: { plainText: "The mean of 8 is the equal-share value per observation across the group, summarizing center rather than spread." }, requestId: crypto.randomUUID(),
     }));
     const learnerMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m => m.data.role === "student");
-    const criterionFor = (phases: string[]) => ({
-      score: 25,
-      evidence: ["Saved work"],
-      evidenceIds: learnerMessages.filter(m => phases.includes(m.data.phase)).slice(-4).map(m => m.data.id),
-      reason: "Thorough",
-      improvementAdvice: "None",
-      confidence: "high" as const,
-    });
-    generate.mockResolvedValue({
-      accuracy: criterionFor(["guided_computation_or_proof"]),
-      logicalValidity: criterionFor(["guided_computation_or_proof", "verification_and_checking"]),
-      methodSelection: criterionFor(["method_selection"]),
-      explanationQuality: criterionFor(["verification_and_checking"]),
-      feedback: "Completed after multiple errors and strategic hint support",
-      solution: { method: "Mean", justification: "Equal weight", steps: ["Sum and divide"], answer: "8", verification: "Check 3*8=24", interpretation: "Average is 8." },
-    });
+    const idsFor = (phases: string[]) => learnerMessages.filter(m => phases.includes(m.data.phase)).slice(-4).map(m => m.data.id);
+    generate.mockResolvedValue(fullScorePayload([], {
+      accuracy: { evidenceIds: idsFor(["guided_computation_or_proof"]) },
+      logicalValidity: { evidenceIds: idsFor(["guided_computation_or_proof", "verification_and_checking"]) },
+      methodSelection: { evidenceIds: idsFor(["method_selection"]) },
+      explanationQuality: { evidenceIds: idsFor(["verification_and_checking"]) },
+    }));
     const scored = await service.operation("finalizeScorecard", { sessionId: session.id, revision: session.revision, requestId: crypto.randomUUID() });
     expect(scored.session.scorecard.criteria.accuracy.score).toBeLessThanOrEqual(12);
     expect(scored.session.scorecard.criteria.logicalValidity.score).toBeLessThanOrEqual(12);
@@ -729,12 +768,7 @@ describe("core feature completion regressions",()=>{
       db.put(`sessions/${partialSession.id}/messages/${id}`, { id, role: "student", phase, text, createdAt: new Date() });
       db.put(`sessions/${partialSession.id}/responses/${id.replace(/_student$/, "")}`, { phase, response: { plainText: text }, evaluation: { status: "accepted" }, createdAt: new Date() });
     }
-    const partialCriterion = { score: 25, evidence: ["Saved work"], evidenceIds: ["method_student", "computation_student", "interpretation_student"], reason: "Attempted", improvementAdvice: "None", confidence: "high" };
-    generate.mockResolvedValue({
-      accuracy: { ...partialCriterion }, logicalValidity: { ...partialCriterion }, methodSelection: { ...partialCriterion }, explanationQuality: { ...partialCriterion },
-      feedback: "Valid setup with final arithmetic error",
-      solution: { method: "Mean", justification: "Equal weight", steps: ["Sum and divide"], answer: "8", verification: "Check 3*8=24", interpretation: "Average is 8." },
-    });
+    generate.mockResolvedValue(fullScorePayload(["method_student", "computation_student", "interpretation_student"]));
     const partialScored = await service.operation("finalizeScorecard", { sessionId: partialSession.id, revision: partialSession.revision, requestId: crypto.randomUUID() });
     expect(partialScored.session.scorecard.criteria.accuracy.score).toBeGreaterThanOrEqual(6);
     expect(partialScored.session.scorecard.criteria.accuracy.score).toBeLessThanOrEqual(12);
@@ -807,14 +841,29 @@ describe("core feature completion regressions",()=>{
     }));
     expect(session.currentPhase).toBe("method_selection");
 
-    // 1. Contradictory/negated condition is rejected with theorem_condition_violation and prompts for the arithmetic mean condition
+    // 1. Contradictory/negated condition passes conditionContradiction to Gemini and preserves Gemini's dialogue
+    const contradictionMsg = "Check that assumption again—when we compute an **arithmetic mean**, do all values have equal weight or different weights?";
+    generate.mockResolvedValueOnce(response({
+      accepted: false,
+      outcome: "incorrect",
+      category: "theorem_condition_violation",
+      confidence: "high",
+      incorrectStep: "observations do not have equal weight",
+      explanation: "The arithmetic mean treats every observation with equal weight.",
+      recommendedAction: "Verify whether each observation contributes equally.",
+      evidence: ["Use the mean because the observations do not have equal weight."],
+      message: contradictionMsg,
+      question: "Do all values have equal weight or different weights?",
+    }));
     const negated = await service.operation("evaluatePhaseResponse", {
       sessionId: session.id, revision: session.revision, expectedPhase: "method_selection",
       response: { plainText: "Use the mean because the observations do not have equal weight." }, requestId: crypto.randomUUID(),
     });
+    expect(generate.mock.calls.at(-1)![0].deterministicChecks.conditionContradiction).toBeTruthy();
     expect(negated.session.currentPhase).toBe("method_selection");
     expect(negated.diagnosis.category).toBe("theorem_condition_violation");
-    expect(negated.nextPrompt).toBe("Why is the arithmetic mean appropriate for this dataset?");
+    expect(negated.tutorMessage.text).toBe(contradictionMsg);
+    expect(negated.nextPrompt).toBe("Do all values have equal weight or different weights?");
 
     // 2. Neutral socratic_prompt keeps highestHintLevel at 0 and does not disqualify self-correction
     const neutral = await service.operation("requestSessionSupport", {
@@ -833,7 +882,7 @@ describe("core feature completion regressions",()=>{
     expect(corrected.evaluation.selfCorrected).toBe(true);
     expect(corrected.session.supportSummary?.selfCorrections).toBeGreaterThanOrEqual(1);
 
-    // 4. Three failed cycles in computation activate recoveryMode
+    // 4. Repeated failed cycles in computation do not activate legacy recoveryMode
     generate.mockResolvedValue(response({ accepted: false, outcome: "incorrect", category: "procedural_error", confidence: "high", incorrectStep: "4 * 8 * 12", evidence: ["Multiplied instead of summing."] }));
     let compSession = corrected.session;
     for (let i = 0; i < 3; i++) {
@@ -843,7 +892,7 @@ describe("core feature completion regressions",()=>{
       });
       compSession = attempt.session;
     }
-    expect(compSession.recoveryMode).toBe(true);
+    expect(compSession.recoveryMode).toBe(false);
   });
 
   it("does not reduce accuracy when step-by-step calculation is mathematically correct without explicit verification prose", async () => {
@@ -866,12 +915,7 @@ describe("core feature completion regressions",()=>{
       response: { plainText: "Check: 8 * 3 = 24. The mean of 8 represents the equal-share value per observation across the three data points in this group." }, requestId: crypto.randomUUID(),
     }));
     const learnerMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m => m.data.role === "student");
-    const full = { score: 25, evidence: ["Saved work"], evidenceIds: learnerMessages.map(m => m.data.id), reason: "Accurate", improvementAdvice: "None", confidence: "high" };
-    generate.mockResolvedValue({
-      accuracy: { ...full }, logicalValidity: { ...full }, methodSelection: { ...full }, explanationQuality: { ...full },
-      feedback: "Accurate calculation",
-      solution: { method: "Mean", justification: "Equal weight", steps: ["Sum and divide"], answer: "8", verification: "Check 3*8=24", interpretation: "Average is 8." },
-    });
+    generate.mockResolvedValue(fullScorePayload(learnerMessages.map(m => m.data.id)));
     const scored = await service.operation("finalizeScorecard", { sessionId: session.id, revision: session.revision, requestId: crypto.randomUUID() });
     expect(scored.session.scorecard.criteria.accuracy.score).toBe(25);
     expect(scored.session.scorecard.supportSummary).toMatchObject({
@@ -893,11 +937,12 @@ describe("Mathematics and adaptation",()=>{
     expect(checkMath({plainText:"\\frac{4+8+12}{3}"},baseReference.answerSpecification)).toBe("correct");
     expect(checkMath({plainText:"mean = 8"},baseReference.answerSpecification)).toBe("correct");
   });
-  it("gates Level 1-3 hints on learner attempts without accepting gates",()=>{
+  it("keeps hints available across active stages and clears them once all reasoning is accepted",()=>{
     const gates=initialGates();
-    expect(allowedSupport(gates, [{phase:"problem_understanding",level:"socratic_prompt"}])).toEqual(["socratic_prompt"]);
-    gates.problem_understanding.attemptCount=3;gates.problem_understanding.correctiveCycleCount=3;
-    expect(allowedSupport(gates)).toEqual(["socratic_prompt","targeted_hint","stronger_hint","partial_step"]);expect(gates.problem_understanding.status).toBe("pending");
+    expect(allowedSupport(gates, [{phase:"problem_understanding",level:"socratic_prompt"}])).toEqual(["socratic_prompt","targeted_hint","stronger_hint","partial_step"]);
+    const allDone=Object.fromEntries(REASONING_PHASES.map(p=>[p,{status:"accepted",attemptCount:1,correctiveCycleCount:0}]));
+    expect(allowedSupport(allDone)).toEqual([]);
+    expect(gates.problem_understanding.status).toBe("pending");
   });
   const history=(score:number,support=false,difficulty="Basic")=>Array.from({length:3},(_,i)=>({id:`s${i}`,problemId:`q${i}`,difficulty,status:"submitted",workflowVersion:6,statsCommittedAt:new Date(),submittedAt:new Date(i),scorecard:{criteria:Object.fromEntries(["accuracy","logicalValidity","methodSelection","explanationQuality"].map(k=>[k,{score}]))},supportHistory:support?[{level:"partial_step"}]:[]}));
   it("uses reasoning and assistance, not only answer accuracy",()=>{
@@ -979,6 +1024,75 @@ describe("Mathematics and adaptation",()=>{
       expect(fetchMock).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+  it("normalizes null/empty optional fields and markdown fences in Gemini output, and retries once on malformed output", async () => {
+    const validWithQuirks = {
+      message: "Great start identifying the goal! Which numbers are given?",
+      feedback: "",
+      question: null,
+      accepted: false,
+      confidence: "high",
+      category: "none",
+      evidence: ["", "Identifies the goal", "  "],
+      intent: "answer",
+      leaksSolution: false,
+      demonstratedStages: null,
+      incorrectStep: null,
+      explanation: "   ",
+      recommendedAction: "",
+      missingCriterion: null,
+      outcome: null,
+      questionStage: null,
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      Response.json({
+        candidates: [{ finishReason: "STOP", content: { parts: [{ text: "```json\n" + JSON.stringify(validWithQuirks) + "\n```" }] } }],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const parsed = await new GeminiTutor(env).generate({ session: {}, reference: {}, messages: [], intent: "opening" });
+      expect(parsed).toMatchObject({
+        message: "Great start identifying the goal! Which numbers are given?",
+        evidence: ["Identifies the goal"],
+        accepted: false,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const retryValid = response({ message: "Recovered on second try.", question: "What is next?" });
+    const retryFetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: '{"accepted":true' }] } }] }))
+      .mockResolvedValueOnce(Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(retryValid) }] } }] }));
+    vi.stubGlobal("fetch", retryFetch);
+    try {
+      const recovered = await new GeminiTutor(env).generate({ session: {}, reference: {}, messages: [], intent: "answer" });
+      expect(recovered).toMatchObject({ message: "Recovered on second try." });
+      expect(retryFetch).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('"event":"gemini_invalid_output"'));
+    } finally {
+      warnSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    const failWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const alwaysBadFetch = vi.fn().mockImplementation(async () =>
+      Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "not-json" }] } }] }),
+    );
+    vi.stubGlobal("fetch", alwaysBadFetch);
+    try {
+      const err = await new GeminiTutor(env).generate({ session: {}, reference: {}, messages: [], intent: "answer" }).catch(e => e);
+      expect(err).toMatchObject({ code: "invalid-ai-output", status: 503 });
+      expect(alwaysBadFetch).toHaveBeenCalledTimes(2);
+      expect(failWarnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      failWarnSpy.mockRestore();
       vi.unstubAllGlobals();
     }
   });
@@ -1149,15 +1263,15 @@ describe('remediation regressions across the six core features', () => {
 
     const learnerMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m => m.data.role === 'student');
     const stageEvidenceIds = (phases: string[]) => learnerMessages.filter(m => phases.includes(m.data.phase)).slice(-4).map(m => m.data.id);
-    const makeCriterion = (phases: string[]) => ({ score: 25, evidence: ['Saved work'], evidenceIds: stageEvidenceIds(phases), reason: 'Completed', improvementAdvice: 'None', confidence: 'high' });
-    generate.mockResolvedValue({
-      accuracy: makeCriterion(['guided_computation_or_proof']),
-      logicalValidity: makeCriterion(['guided_computation_or_proof', 'verification_and_checking']),
-      methodSelection: makeCriterion(['method_selection']),
-      explanationQuality: makeCriterion(['verification_and_checking']),
-      feedback: 'Completed after extensive support',
-      solution: { method: 'Mean', justification: 'Equal weight', steps: ['Sum and divide'], answer: '8', verification: 'Check 3*8=24', interpretation: 'Average is 8.' },
-    });
+    generate.mockResolvedValue(fullScorePayload([], {
+      accuracy: { evidenceIds: stageEvidenceIds(['guided_computation_or_proof']) },
+      logicalValidity: { evidenceIds: stageEvidenceIds(['guided_computation_or_proof', 'verification_and_checking']) },
+      methodSelection: { evidenceIds: stageEvidenceIds(['method_selection']) },
+      explanationQuality: {
+        evidenceIds: stageEvidenceIds(['verification_and_checking']),
+        indicators: { contextualMeaning: 'none', unitsAndScope: 'partial', limitationsOrNuance: 'none' },
+      },
+    }));
     const scored = await service.operation('finalizeScorecard', { sessionId: session.id, revision: session.revision, requestId: crypto.randomUUID() });
     expect(scored.session.scorecard.criteria.accuracy.score).toBeLessThanOrEqual(12);
     expect(scored.session.scorecard.criteria.logicalValidity.score).toBeLessThanOrEqual(12);
@@ -1230,7 +1344,7 @@ describe('remediation regressions across the six core features', () => {
     expect(hint.feedback).not.toMatch(/\bthe student\b/i);
   });
 
-  it('requires an explicit verification check in Stage 4 before unlocking the solution', async () => {
+  it('does not overwrite Stage 4 uncertainty with a canned loop and accepts natural verification without buzzwords', async () => {
     let { session } = await start();
     generate.mockResolvedValue(response({ accepted: true }));
     ({ session } = await service.operation('evaluatePhaseResponse', {
@@ -1247,20 +1361,136 @@ describe('remediation regressions across the six core features', () => {
     }));
     expect(session.currentPhase).toBe('verification_and_checking');
 
-    // Interpretation without explicit verification check is held in Stage 4
-    const unverified = await service.operation('evaluatePhaseResponse', {
+    // Replying "idk" preserves Gemini's guiding nudge even if demonstratedStages echoes "interpretation" while accepted=false
+    const idkGuidance = 'No problem! Notice you got 8 as the mean of 3 numbers. If each of the 3 values were 8, what total would you expect?';
+    generate.mockResolvedValueOnce(response({
+      accepted: false,
+      outcome: 'unclear',
+      category: 'none',
+      demonstratedStages: ['interpretation'],
+      evidence: [],
+      message: idkGuidance,
+      question: 'If each of the 3 values were 8, what total would you expect?',
+    }));
+    const stuck = await service.operation('evaluatePhaseResponse', {
       sessionId: session.id, revision: session.revision, expectedPhase: 'verification_and_checking',
-      response: { plainText: 'The average value across the group is 8 per observation.' }, requestId: crypto.randomUUID(),
+      response: { plainText: 'idk' }, requestId: crypto.randomUUID(),
     });
-    expect(unverified.session.currentPhase).toBe('verification_and_checking');
-    expect(unverified.evaluation.missingCriterion).toBe('verification_and_checking');
+    expect(stuck.session.currentPhase).toBe('verification_and_checking');
+    expect(stuck.tutorMessage.text).toBe(idkGuidance);
+    expect(stuck.tutorMessage.text).not.toContain('an independent verification check is still required');
 
-    // Adding an explicit check completes Stage 4
+    // Natural mathematical verification without magic keywords completes Stage 4 when Gemini accepts it
+    const acceptedStage4Msg = 'Exactly—multiplying $8 \\times 3 = 24$ recovers the sum, and $8$ represents the equal share per observation.';
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      demonstratedStages: ['interpretation'],
+      evidence: ['8 * 3 = 24 matches the sum; 8 is the average per observation.'],
+      message: acceptedStage4Msg,
+      question: 'Ready to view your solution?',
+    }));
     const verified = await service.operation('evaluatePhaseResponse', {
-      sessionId: unverified.session.id, revision: unverified.session.revision, expectedPhase: 'verification_and_checking',
-      response: { plainText: 'Checking: 8 * 3 = 24 confirms the equal-share mean of 8 per observation.' }, requestId: crypto.randomUUID(),
+      sessionId: stuck.session.id, revision: stuck.session.revision, expectedPhase: 'verification_and_checking',
+      response: { plainText: 'u asked me what you get when you multiply 8 by 3, so i answered 24, which means 8 is the equal share' }, requestId: crypto.randomUUID(),
     });
     expect(verified.session.currentPhase).toBe('controlled_solution_release');
+    expect(verified.tutorMessage.text).toContain(acceptedStage4Msg);
+  });
+
+  it('advances verification_and_checking to result_interpretation instead of completing early when Gemini asks a final interpretation question', async () => {
+    let { session } = await start();
+    generate.mockResolvedValue(response({ accepted: true }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'problem_understanding',
+      response: { plainText: 'Find the arithmetic mean of 4, 8, and 12.' }, requestId: crypto.randomUUID(),
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'method_selection',
+      response: { plainText: 'Use the mean because all three observations carry equal weight.' }, requestId: crypto.randomUUID(),
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'guided_computation_or_proof',
+      response: { plainText: '4 + 8 + 12 = 24, and 24 / 3 = 8.' }, requestId: crypto.randomUUID(),
+    }));
+    expect(session.currentPhase).toBe('verification_and_checking');
+
+    const followUpPrompt = 'Spot on! Multiplying 8 by 3 recovers 24. Now for the final step: what does this mean of 8 tell us about the dataset 4, 8, 12 in plain terms?';
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      evidence: ['8 * 3 = 24'],
+      message: followUpPrompt,
+      question: 'Now for the final step: what does this mean of 8 tell us about the dataset 4, 8, 12 in plain terms?',
+    }));
+    const afterCheck = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'verification_and_checking',
+      response: { plainText: '8 * 3 = 24' }, requestId: crypto.randomUUID(),
+    });
+    expect(afterCheck.session.currentPhase).toBe('result_interpretation');
+    expect(afterCheck.session.gates.verification_and_checking.status).toBe('accepted');
+    expect(afterCheck.session.gates.result_interpretation?.status).not.toBe('accepted');
+    expect(afterCheck.tutorMessage.text).toBe(followUpPrompt);
+    expect(afterCheck.tutorMessage.text).not.toContain("You've worked through this problem!");
+
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      evidence: ['8 is the equal-share average across the three numbers.'],
+      message: 'Great plain-terms summary—you have mastered every step of this problem!',
+      question: 'Ready to view your step-by-step solution?',
+    }));
+    const completed = await service.operation('evaluatePhaseResponse', {
+      sessionId: afterCheck.session.id, revision: afterCheck.session.revision, expectedPhase: 'result_interpretation',
+      response: { plainText: 'The mean of 8 means if the total 24 were shared equally across the 3 values, each would be 8.' }, requestId: crypto.randomUUID(),
+    });
+    expect(completed.session.currentPhase).toBe('controlled_solution_release');
+  });
+
+  it('preserves Gemini natural dialogue on method_selection and non-accepted arithmetic turns without hardcoded templates', async () => {
+    let { session } = await start();
+    generate.mockResolvedValueOnce(response({ accepted: true, evidence: ['Goal is mean.'] }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'problem_understanding',
+      response: { plainText: 'Find the mean of 4, 8, and 12.' }, requestId: crypto.randomUUID(),
+    }));
+
+    // Short method_selection reply accepted by Gemini should not be clobbered by "You named a method..."
+    const methodReply = 'Nice—the arithmetic mean fits here because all observations carry equal weight. What sum do you get first?';
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      evidence: ['Use the arithmetic mean'],
+      message: methodReply,
+      question: 'What sum do you get first?',
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'method_selection',
+      response: { plainText: 'arithmetic mean' }, requestId: crypto.randomUUID(),
+    }));
+    expect(session.currentPhase).toBe('guided_computation_or_proof');
+    expect(generate.mock.calls.at(-1)![0].deterministicChecks.isBareMethodName).toBe(true);
+
+    // Arithmetic error where Gemini already set accepted=false preserves Gemini's explanation
+    const mathNudge = 'Close! Check $4 + 8 + 12$ carefully—what do $4 + 8$ and then $+ 12$ give?';
+    generate.mockResolvedValueOnce(response({
+      accepted: false,
+      outcome: 'incorrect',
+      category: 'computational_error',
+      incorrectStep: '4 + 8 + 12 = 30',
+      explanation: 'Adding 4, 8, and 12 does not equal 30.',
+      recommendedAction: 'Re-add the three numbers.',
+      evidence: ['4 + 8 + 12 = 30'],
+      message: mathNudge,
+      question: 'What do 4 + 8 and then + 12 give?',
+    }));
+    const badMath = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'guided_computation_or_proof',
+      response: { plainText: '4 + 8 + 12 = 30' }, requestId: crypto.randomUUID(),
+    });
+    expect(badMath.session.currentPhase).toBe('guided_computation_or_proof');
+    expect(badMath.diagnosis.category).toBe('computational_error');
+    expect(badMath.tutorMessage.text).toBe(mathNudge);
   });
 
   it('auto-expires stale inactive sessions instead of resuming them on startLearningSession', async () => {
@@ -1293,5 +1523,206 @@ describe('remediation regressions across the six core features', () => {
     expect(
       (await db.get('learning_progress/alice/assignment_state/quantitative-methods-descriptive-statistics')).data.activeSessionId,
     ).toBe(started.session.id);
+  });
+
+  it('answers conceptual questions directly without counting an attempt or penalizing the scorecard', async () => {
+    const { session } = await start();
+    const explanation = 'We divide by the total count $n$ so every value contributes equally to the balance point. For instance, the mean of $2$ and $6$ is $(2+6)/2 = 4$.\n\nReady to try applying that to `4, 8, 12`?';
+    generate.mockResolvedValueOnce(response({
+      intent: 'question',
+      accepted: false,
+      category: 'none',
+      evidence: [],
+      message: explanation,
+      question: 'Ready to try applying that to 4, 8, 12?',
+    }));
+    const asked = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: session.currentPhase,
+      response: { plainText: 'Why do we divide by n instead of something else?' },
+      requestId: crypto.randomUUID(),
+    });
+    expect(asked.tutorMessage.text).toBe(explanation);
+    expect(asked.session.responseCount).toBe(0);
+    expect(asked.session.currentPhase).toBe('problem_understanding');
+    expect((await db.get(`sessions/${session.id}`)).data.gateStates.problem_understanding.attemptCount).toBe(0);
+  });
+
+  it('supports organic multi-milestone progress in one turn and scores the session cleanly', async () => {
+    let { session } = await start();
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      demonstratedStages: ['problem_understanding', 'method_selection'],
+      evidence: ['Goal is the mean of 4, 8, 12; arithmetic mean applies because all values carry equal weight.'],
+      message: 'Nice work! You clearly identified both what we are finding and why equal weighting makes the arithmetic mean fit.\n\nWhat do you get when you work through the calculation?',
+      question: 'What do you get when you work through the calculation?',
+    }));
+    const combined = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: 'problem_understanding',
+      response: { plainText: 'We need the arithmetic mean of 4, 8, and 12, and the mean applies because every observation has equal weight.' },
+      requestId: crypto.randomUUID(),
+    });
+    session = combined.session;
+    expect(session.currentPhase).toBe('guided_computation_or_proof');
+    expect(session.stageProgress.problem_understanding.status).toBe('completed');
+    expect(session.stageProgress.method_selection.status).toBe('completed');
+
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      demonstratedStages: ['computation', 'interpretation'],
+      evidence: ['Sum 24/3=8, checked 8*3=24, interpreted as equal share per observation.'],
+      message: 'Spot-on calculation, check, and interpretation!',
+      question: 'Ready to view your solution?',
+    }));
+    const finished = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: 'guided_computation_or_proof',
+      response: { plainText: '4 + 8 + 12 = 24, so 24 / 3 = 8. Checking 8 * 3 = 24 confirms the equal-share value per observation is 8 across the group.' },
+      requestId: crypto.randomUUID(),
+    });
+    session = finished.session;
+    expect(session.currentPhase).toBe('controlled_solution_release');
+
+    const studentMessages = (await db.query(`sessions/${session.id}/messages`)).filter(m => m.data.role === 'student');
+    const ids = studentMessages.map(m => m.data.id);
+    generate.mockResolvedValueOnce(fullScorePayload(ids));
+    const scored = await service.operation('finalizeScorecard', { sessionId: session.id, revision: session.revision, requestId: crypto.randomUUID() });
+    expect(scored.session.scorecard.total).toBe(100);
+  });
+
+  it('does not falsely flag a non-computation numeric answer like dataset count as a computational_error', async () => {
+    const { session } = await start();
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      evidence: ['Correctly identified n = 3 observations.'],
+      message: 'Yes, there are **3** values here! Which rule combines them to find the mean?',
+      question: 'Which rule combines them to find the mean?',
+    }));
+    const reply = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: 'problem_understanding',
+      response: { plainText: '3' },
+      requestId: crypto.randomUUID(),
+    });
+    expect(reply.diagnosis?.category).toBe('none');
+    expect(reply.session.currentPhase).toBe('method_selection');
+  });
+
+  it('preserves rich Gemini step-by-step messages on medium-confidence or empty-evidence sub-question replies without incrementing correctiveCycleCount', async () => {
+    let { session } = await start();
+    generate.mockResolvedValueOnce(response({ accepted: true, evidence: ['Goal identified.'] }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'problem_understanding',
+      response: { plainText: 'Find the arithmetic mean of 4, 8, and 12.' }, requestId: crypto.randomUUID(),
+    }));
+
+    const richStepReply = 'Spot on—there are **3** observations here, and each carries equal weight. Ready to move on to summing them?';
+    generate.mockResolvedValueOnce(response({
+      accepted: false,
+      outcome: 'correct_incomplete',
+      confidence: 'medium',
+      category: 'none',
+      evidence: [],
+      message: richStepReply,
+      question: 'Ready to move on to summing them?',
+    }));
+    const subStep = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'method_selection',
+      response: { plainText: '3 observations' }, requestId: crypto.randomUUID(),
+    });
+    expect(subStep.tutorMessage.text).toBe(richStepReply);
+    expect(subStep.tutorMessage.text).not.toContain('understand your reasoning more clearly');
+    expect(subStep.evaluation.correctiveCycleCount).toBe(0);
+    expect(subStep.session.recoveryMode).toBeFalsy();
+
+    // Rich accepted turn with omitted evidence backfills learner text instead of triggering corrective fallback
+    const advanceReply = 'Great explanation! Now let us compute the sum and divide by 3.';
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      confidence: 'high',
+      category: 'none',
+      evidence: [],
+      message: advanceReply,
+      question: 'What is the sum divided by 3?',
+    }));
+    const advanced = await service.operation('evaluatePhaseResponse', {
+      sessionId: subStep.session.id, revision: subStep.session.revision, expectedPhase: 'method_selection',
+      response: { plainText: 'Use the arithmetic mean because all observations have equal weight.' }, requestId: crypto.randomUUID(),
+    });
+    expect(advanced.tutorMessage.text).toBe(advanceReply);
+    expect(advanced.session.currentPhase).toBe('guided_computation_or_proof');
+  });
+
+  it('applies approved Firestore difficulty_policies when computing adaptive topic recommendations', async () => {
+    db.put('problems/problem_intermediate', {
+      status: 'approved',
+      topicId: 'quantitative-methods-descriptive-statistics',
+      difficulty: 'Intermediate',
+      validationRecordId: 'approval_int',
+      version: 1,
+      problemText: 'Find the sample variance of 2, 4, and 6.',
+    });
+    db.put('content_validation_records/approval_int', {
+      decision: 'approved',
+      problemId: 'problem_intermediate',
+      problemVersion: 1,
+    });
+    db.put('problem_scoring/problem_intermediate', {
+      ...baseReference,
+      finalAnswer: '4',
+      answerSpecification: { kind: 'number', value: 4 },
+      validationRecordId: 'approval_int',
+    });
+    db.put('difficulty_policies/topic-custom', {
+      subjectId: 'quantitative-methods',
+      topicId: 'quantitative-methods-descriptive-statistics',
+      minimumCompletedSessions: 2,
+      increaseScoreThreshold: 72,
+      decreaseScoreThreshold: 40,
+      maxHintsForIncrease: 2,
+      arithmeticErrorAloneLowersDifficulty: false,
+      status: 'approved',
+    });
+
+    for (let idx = 0; idx < 2; idx++) {
+      const sid = `prior_${idx}`;
+      db.put(`sessions/${sid}`, {
+        id: sid,
+        studentId: 'alice',
+        workflowVersion: 6,
+        status: 'submitted',
+        statsCommittedAt: new Date(idx + 1),
+        submittedAt: new Date(idx + 1),
+        topicId: 'quantitative-methods-descriptive-statistics',
+        subjectId: 'quantitative-methods',
+        problemId: `prob_${idx}`,
+        difficulty: 'Basic',
+        instructionalLevel: 'Basic',
+        supportHistory: [],
+        gateEvaluations: {},
+        diagnosisSummary: [],
+        scorecard: {
+          criteria: {
+            accuracy: { score: 19 },
+            logicalValidity: { score: 19 },
+            methodSelection: { score: 19 },
+            explanationQuality: { score: 19 },
+          },
+        },
+      });
+    }
+
+    const { session } = await start();
+    expect(session.difficulty).toBe('Intermediate');
+    expect(session.adaptiveRecommendation?.recommendedDifficulty).toBe('Intermediate');
+    expect(session.adaptiveRecommendation?.decision).toBe('advance');
   });
 });

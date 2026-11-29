@@ -222,9 +222,43 @@ export interface DiagnosisResult {
   source: EvaluationSource;
 }
 
+export const RUBRIC_INDICATOR_LEVELS = ["full", "partial", "none"] as const;
+export type RubricIndicatorLevel = (typeof RUBRIC_INDICATOR_LEVELS)[number];
+
+export interface AccuracyRubricIndicators {
+  intermediateSteps: RubricIndicatorLevel;
+  mathematicalExecution: RubricIndicatorLevel;
+  notationAndPrecision: RubricIndicatorLevel;
+}
+
+export interface LogicalValidityRubricIndicators {
+  stepSoundness: RubricIndicatorLevel;
+  assumptionsSupported: RubricIndicatorLevel;
+  explicitVerification: RubricIndicatorLevel;
+}
+
+export interface MethodSelectionRubricIndicators {
+  methodAppropriateness: RubricIndicatorLevel;
+  preconditionsLinked: RubricIndicatorLevel;
+  domainAwareness: RubricIndicatorLevel;
+}
+
+export interface ExplanationQualityRubricIndicators {
+  contextualMeaning: RubricIndicatorLevel;
+  unitsAndScope: RubricIndicatorLevel;
+  limitationsOrNuance: RubricIndicatorLevel;
+}
+
+export type ScorecardRubricIndicators =
+  | AccuracyRubricIndicators
+  | LogicalValidityRubricIndicators
+  | MethodSelectionRubricIndicators
+  | ExplanationQualityRubricIndicators;
+
 export interface ScorecardCriterionResult {
   category: ScorecardCategory;
   score: number;
+  indicators?: ScorecardRubricIndicators;
   evidence: string[];
   reason: string;
   improvementAdvice: string;
@@ -343,14 +377,77 @@ export interface CuratedLearningSessionInput {
 }
 
 export interface OwnProblemInput {
-  subjectId: string;
+  subjectId?: string;
   question: string;
   questionLatex?: string;
 }
 
 export interface FreeFormLearningSessionInput extends OwnProblemInput {
   mode: "free_form";
-  confirmationHash: string;
+  confirmationHash?: string;
+}
+
+export type ProblemAnalysisStatus =
+  | "valid"
+  | "off_topic"
+  | "wrong_subject"
+  | "incomplete"
+  | "not_a_problem"
+  | "unsafe";
+
+export interface ProblemAnalysisTopicOption {
+  id: string;
+  subjectId: string;
+  subjectName: Subject;
+  name: string;
+  subtopics: string[];
+}
+
+export interface ProblemAnalysisInput {
+  subjectId?: string;
+  subjectName?: Subject;
+  question: string;
+  questionLatex?: string;
+  allowedTopics: ProblemAnalysisTopicOption[];
+}
+
+export interface ProblemIntakeAnswerSpec {
+  kind: "number" | "expression" | "truth" | "set" | "proof";
+  numericValue?: number;
+  tolerance?: number;
+  unit?: string;
+  expression?: string;
+  booleanValue?: boolean;
+  setValues?: number[];
+  proofConclusion?: string;
+  proofRequirements?: string[];
+}
+
+export interface ProblemIntakeReference {
+  expectedConcepts: string[];
+  requiredFormula?: string | null;
+  requiredTheorem?: string | null;
+  formulaTheoremConditions: string[];
+  solutionSteps: string[];
+  finalAnswer: string;
+  answerSpec: ProblemIntakeAnswerSpec;
+  interpretation: string;
+  socraticPrompts?: {
+    problem_understanding?: string;
+    method_selection?: string;
+    guided_computation_or_proof?: string;
+    result_interpretation?: string;
+  };
+}
+
+export interface ProblemAnalysisResult {
+  status: ProblemAnalysisStatus;
+  rejectionReason?: string;
+  suggestedSubject?: Subject;
+  topicId?: string;
+  canonicalQuestion?: string;
+  problemSummary?: string;
+  reference?: ProblemIntakeReference;
 }
 
 export type StartLearningSessionInput =

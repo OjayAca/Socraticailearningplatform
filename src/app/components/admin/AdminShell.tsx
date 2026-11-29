@@ -25,6 +25,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { HelpDialog } from "../HelpDialog";
 import { MindGuideLogo } from "../MindGuideLogo";
 import { NotificationDrawer } from "../NotificationDrawer";
+import { UserAvatarBadge } from "../UserAvatarBadge";
 import { Banner } from "../ui/banner";
 import {
   Sheet,
@@ -179,18 +180,6 @@ function writeSidebarCollapsedPreference(collapsed: boolean): void {
   } catch {
     // Ignore storage failures in restricted browser environments.
   }
-}
-
-function getInitials(displayName: string): string {
-  const initials = displayName
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase()
-    .slice(0, 2);
-
-  return initials || "AD";
 }
 
 function adminNavLinkClass(isActive: boolean, collapsed = false): string {
@@ -363,7 +352,6 @@ export function AdminShell({ active, children }: AdminShellProps) {
   const { resolvedTheme, setTheme } = useTheme();
   const displayName = userProfile?.displayName?.trim() || "System Admin";
   const email = userProfile?.email || "Admin Console";
-  const initials = getInitials(displayName);
   const isDark = resolvedTheme === "dark";
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -575,9 +563,12 @@ export function AdminShell({ active, children }: AdminShellProps) {
                   {email}
                 </span>
               </span>
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-500/30">
-                {initials}
-              </span>
+              <UserAvatarBadge
+                size="sm"
+                displayName={displayName}
+                avatar={userProfile?.avatar}
+                photoDataUrl={userProfile?.photoDataUrl}
+              />
             </Link>
           </Tooltip>
         </header>

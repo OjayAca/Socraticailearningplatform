@@ -103,10 +103,12 @@ describe('expanded bounded custom operations', () => {
     ['Evaluate p OR when p=true','Logic'],
     ['mean: 1, 2','Functions'],
   ])('rejects %s', (q,t) => expect(()=>verifiedConfirmation(q,t)).toThrow());
-  it('enforces size limits and binds both forms and difficulty', () => {
+  it('enforces size limits, joins non-[math] LaTeX cleanly, and binds both forms and difficulty', () => {
     expect(()=>verifiedConfirmation(`mean: ${Array(51).fill(1).join(',')}`, 'Descriptive Statistics')).toThrow();
     expect(()=>verifiedConfirmation(`Given f(x) = ${'x+'.repeat(60)}x, find f(1).`, 'Functions')).toThrow();
     expect(()=>verifiedConfirmation('mean: 1, 2', 'Descriptive Statistics', '3')).toThrow();
+    expect(solveVerifiedProblem(verifiedConfirmation('Find f(3) if f(x) =', 'Functions', '2x+3').givens).finalAnswer).toBe('9');
+    expect(solveVerifiedProblem(verifiedConfirmation('Find the union of {1, 2} and', 'Set Theory', '\\{2, 3\\}').givens).finalAnswer).toBe('{1, 2, 3}');
     const q='Given f(x) = [math], find f(2).';
     expect(verifiedConfirmation(q,'Functions','2x','Basic').confirmationHash).not.toBe(verifiedConfirmation(q,'Functions','3x','Basic').confirmationHash);
     expect(verifiedConfirmation(q,'Functions','2x','Basic').confirmationHash).not.toBe(verifiedConfirmation(q,'Functions','2x','Advanced').confirmationHash);

@@ -59,7 +59,7 @@ Rules for problemLatex:
 - Only populate problemLatex if problemText contains the literal placeholder "[math]" exactly once.
 - Otherwise omit problemLatex or set it to an empty string.
 
-If the image shows a mathematical problem outside these families (such as calculus, geometry, or unsupported word problems), still transcribe the problem statement into problemText, set detected=true, and provide a concise warning explaining that the problem format may need adjustment to match supported custom problem types.
+If the image shows a mathematical problem outside these templates (such as conditional probability, Bayes' theorem, distributions, derivatives, limits, proofs, or word problems), transcribe the complete problem statement accurately into problemText, set detected=true, and omit any formatting warning unless the text is genuinely illegible.
 If no mathematical problem is visible or the image is too blurry to read, set detected=false, problemText="", confidence="low", and explain why in warning.
 Return only the requested JSON schema. No hidden reasoning or chain of thought; transcribe the visible problem statement immediately.`;
 

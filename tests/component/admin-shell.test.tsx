@@ -262,9 +262,8 @@ describe("admin-shared helpers", () => {
         email: "grace@example.com",
         role: "student",
         status: "active",
-        academicProfile: { course: "BSCS", yearLevel: "3", section: "A" },
       }),
-    ).toContain("bscs");
+    ).toContain("grace@example.com");
 
     const slice = paginateSlice([1, 2, 3, 4, 5], 2, 2);
     expect(slice).toEqual({

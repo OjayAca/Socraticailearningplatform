@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   user: { uid: "admin-user", emailVerified: false, getIdTokenResult: vi.fn() },
   getDoc: vi.fn(),
+  setDoc: vi.fn(),
+  batchSet: vi.fn(),
+  batchCommit: vi.fn(),
   signInWithEmailAndPassword: vi.fn(),
   setPersistence: vi.fn(),
   createUserWithEmailAndPassword: vi.fn(),
@@ -16,7 +19,10 @@ const mocks = vi.hoisted(() => ({
   syncOwnEmailVerification: vi.fn(),
 }));
 vi.mock("@/lib/firebase", () => ({
-  auth: { currentUser: mocks.user }, db: {}, isFirebaseConfigured: true,
+  auth: { currentUser: mocks.user },
+  db: {},
+  isFirebaseConfigured: true,
+  firebaseSetupMessage: "Firebase setup missing",
 }));
 vi.mock("@/lib/secure-api", () => ({
   bootstrapProfile: vi.fn(),
@@ -36,7 +42,12 @@ vi.mock("firebase/auth", async (original) => ({
 }));
 vi.mock("firebase/firestore", async (original) => ({
   ...await original<typeof import("firebase/firestore")>(),
-  doc: vi.fn(), getDoc: mocks.getDoc,
+  doc: vi.fn((_db, ...segments: string[]) => ({ path: segments.join("/") })),
+  collection: vi.fn((_db, ...segments: string[]) => ({ path: segments.join("/") })),
+  getDoc: mocks.getDoc,
+  setDoc: mocks.setDoc,
+  writeBatch: vi.fn(() => ({ set: mocks.batchSet, commit: mocks.batchCommit })),
+  serverTimestamp: vi.fn(() => "SERVER_TIME"),
 }));
 
 import { useAuthStore } from "@/stores/auth-store";
@@ -196,5 +207,99 @@ describe("administrator profile loading", () => {
     });
     await useAuthStore.getState().reloadProfile();
     expect(mocks.syncOwnEmailVerification).toHaveBeenCalledWith(false);
+  });
+
+  it("normalizes bio, avatar, raster photoDataUrl, and pinnedAchievements while stripping invalid values", async () => {
+    mocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({
+        role: "student",
+        status: "active",
+        bio: "  Focusing on\nDiscrete Math  ",
+        avatar: { icon: "sigma", color: "emerald" },
+        photoDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        pinnedAchievements: ["first_step", "invalid_badge", "first_step", "strong_reasoner", "three_day_streak", "dedicated_learner"],
+      }),
+    });
+
+    const profile = await useAuthStore.getState().reloadProfile();
+    expect(profile.bio).toBe("Focusing on Discrete Math");
+    expect(profile.avatar).toEqual({ icon: "sigma", color: "emerald" });
+    expect(profile.photoDataUrl).toBeNull();
+    expect(profile.pinnedAchievements).toEqual(["first_step", "strong_reasoner", "three_day_streak"]);
+  });
+
+  it("updates bio, avatar, photoDataUrl, and pinnedAchievements for students and rolls back on failure", async () => {
+    const validPhoto = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    mocks.setDoc.mockResolvedValue(undefined);
+    useAuthStore.setState({
+      firebaseUser: { uid: "student-1" } as never,
+      userProfile: {
+        uid: "student-1",
+        displayName: "Student One",
+        email: "student@example.com",
+        role: "student",
+        bio: "Initial bio",
+        avatar: { icon: "initials", color: "indigo" },
+        photoDataUrl: validPhoto,
+        pinnedAchievements: ["first_step"],
+      } as never,
+      isProfileSaving: false,
+      error: null,
+    });
+
+    await useAuthStore.getState().updateProfileDetails({
+      bio: "  New focus\non Bayes  ",
+      avatar: { icon: "pi", color: "violet" },
+      photoDataUrl: null,
+      pinnedAchievements: ["first_step", "strong_reasoner"],
+    });
+
+    expect(mocks.setDoc).toHaveBeenCalledWith(
+      { path: "users/student-1" },
+      {
+        bio: "New focus on Bayes",
+        avatar: { icon: "pi", color: "violet" },
+        photoDataUrl: null,
+        pinnedAchievements: ["first_step", "strong_reasoner"],
+        updatedAt: "SERVER_TIME",
+      },
+      { merge: true },
+    );
+    expect(useAuthStore.getState().userProfile).toMatchObject({
+      bio: "New focus on Bayes",
+      avatar: { icon: "pi", color: "violet" },
+      photoDataUrl: null,
+      pinnedAchievements: ["first_step", "strong_reasoner"],
+    });
+
+    mocks.setDoc.mockRejectedValueOnce(new Error("Write rejected"));
+    await expect(
+      useAuthStore.getState().updateProfileDetails({ bio: "Should fail" }),
+    ).rejects.toThrow("Write rejected");
+    expect(useAuthStore.getState().userProfile?.bio).toBe("New focus on Bayes");
+    expect(useAuthStore.getState().isProfileSaving).toBe(false);
+  });
+
+  it("writes an audit log when an administrator updates profile personalization", async () => {
+    mocks.batchCommit.mockResolvedValue(undefined);
+    useAuthStore.setState({
+      firebaseUser: { uid: "admin-user" } as never,
+      userProfile: {
+        uid: "admin-user",
+        displayName: "Admin User",
+        email: "admin@example.com",
+        role: "admin",
+      } as never,
+      isProfileSaving: false,
+      error: null,
+    });
+
+    await useAuthStore.getState().updateProfileDetails({
+      avatar: { icon: "compass", color: "sky" },
+    });
+
+    expect(mocks.batchSet).toHaveBeenCalledTimes(2);
+    expect(mocks.batchCommit).toHaveBeenCalledTimes(1);
   });
 });

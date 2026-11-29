@@ -61,7 +61,6 @@ import {
   paginateSlice,
   searchableUser,
   statusBadgeClass,
-  type SearchableAcademicProfile,
   type TimestampLike,
 } from "./admin-utils";
 
@@ -108,7 +107,6 @@ interface UserProfileDoc {
   email?: string;
   role?: UserRole;
   status?: AccountStatus;
-  academicProfile?: SearchableAcademicProfile | null;
 }
 
 interface AdminSessionRecord {
@@ -831,17 +829,6 @@ export function SecureAdminProgress() {
                               >
                                 {row.displayName || row.email || row.id}
                               </Link>
-                              {row.academicProfile && (
-                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                  {[
-                                    row.academicProfile.course,
-                                    row.academicProfile.yearLevel,
-                                    row.academicProfile.section,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </p>
-                              )}
                             </td>
                             <td className="p-4 text-xs text-slate-600 dark:text-slate-300">
                               {row.email || "—"}
@@ -1322,30 +1309,6 @@ export function SecureAdminProgressDetail() {
               {profile.email || "No email on record"}
             </p>
           </div>
-          {profile.academicProfile && (
-            <div className="flex flex-wrap gap-2 text-xs">
-              {profile.academicProfile.studentNumber && (
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  ID: {profile.academicProfile.studentNumber}
-                </span>
-              )}
-              {profile.academicProfile.course && (
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {profile.academicProfile.course}
-                </span>
-              )}
-              {profile.academicProfile.yearLevel && (
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  Year {profile.academicProfile.yearLevel}
-                </span>
-              )}
-              {profile.academicProfile.section && (
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  Section {profile.academicProfile.section}
-                </span>
-              )}
-            </div>
-          )}
         </div>
 
         <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

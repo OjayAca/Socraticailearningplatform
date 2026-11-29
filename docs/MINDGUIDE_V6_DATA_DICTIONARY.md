@@ -24,7 +24,7 @@ This document specifies the data structures and additive fields persisted in Fir
 | `resolvedMisconceptions` | `DiagnosisCategory[]` (optional) | Misconception categories resolved during this session. |
 | `supportHistory` | `SupportEvent[]` | Chronological log of support requests (`phase`, `level`, `hintLevel`, `title`, `content`, `requestedAt`). |
 | `supportSummary` | `SupportSummary` (optional) | Aggregated support metrics separating `highestHintLevel` (`0..3`) from `solutionUnlocked` (`boolean`). |
-| `scorecard` | `ScorecardResult \| null` | Process + Outcome calibrated 4-criterion Critical Thinking Scorecard (`0..100`), including `supportSummary` and `nextPracticeRecommendation`. |
+| `scorecard` | `ScorecardResult \| null` | Structured Rubric Classification + Deterministic Score Calculation (`structured-rubric-v3`) 4-criterion Critical Thinking Scorecard (`0..100`), including `supportSummary` and `nextPracticeRecommendation`. |
 | `releasedSolution` | `ReleasedSolution \| null` | Complete worked explanation, stripped by `studentSession` unless all four stages are completed and the scorecard is finalized. |
 | `adaptiveRecommendation` | `AdaptiveRecommendation \| null` | Enforced topic-level difficulty assignment and recommendation including `decisionLabel` and `masteryStatus`. |
 
@@ -67,3 +67,44 @@ This document specifies the data structures and additive fields persisted in Fir
 | `subjectProgress` | `Record<Subject, SubjectProgress>` | Per-subject completion count, average score, and recommended difficulty. |
 | `topicRecommendations` | `Record<string, AdaptiveRecommendation>` | Per-topic adaptive difficulty recommendation, including `decision` (`"advance" \| "maintain_mixed_evidence" \| "maintain_insufficient_evidence" \| "remediation"`), `decisionLabel` (`"Advance" \| "Maintain" \| "Remediate"`), `masteryStatus` (`"Mastered" \| "Developing" \| "Needs remediation"`), `cooldownSessionsRemaining`, and 6-dimension `evidence`. |
 | `misconceptionProfile` | `Record<string, PersistentMisconceptionRecord>` (optional) | Cross-session misconception tracker keyed by `${topicId}__${category}` recording `status` (`"tentative" \| "confirmed" \| "resolved"`), `confidence`, `occurrences`, `distinctSessionIds`, `lastSeenAt`, `lastResolvedAt`, and `consecutiveResolvedSessions`. |
+
+---
+
+## 5. `ScorecardCriterionResult` (`scorecard.criteria[category]`, `structured-rubric-v3`)
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `category` | `ScorecardCategory` | `"accuracy" \| "logicalValidity" \| "methodSelection" \| "explanationQuality"`. |
+| `score` | `number` | Deterministic integer (`0..25`) computed by `computeDeterministicScorecard` from classified indicators, `checkMath`, corrective cycles, and hint usage. |
+| `indicators` | `ScorecardRubricIndicators` (optional) | Three observable rubric indicators per criterion, each classified as `"full" \| "partial" \| "none"` (omitted on historical pre-v3 scorecards). |
+| `evidence` | `string[]` | Grounded student message excerpts (and server math verification note on `accuracy`). |
+| `reason` | `string` | Criterion evaluation explanation (augmented with deterministic ceiling notes when capped). |
+| `improvementAdvice` | `string` | Actionable next-step improvement guidance. |
+| `confidence` | `"low" \| "medium" \| "high"` | Tutor classification confidence (`"low"` is rejected before finalization). |
+| `source` | `"hybrid" \| "ai" \| "deterministic"` | `"hybrid"` for `structured-rubric-v3` criteria (Gemini indicator classification + deterministic score calculation). |
+
+---
+
+## 6. `users/{uid}` Profile Personalization Fields
+
+Academic enrollment fields (`academicProfile`, `course`, `yearLevel`, `section`, `academicProfileComplete`, and `lastAcademicProfileEdit`) have been removed from active registration, admin views, and Firestore write rules. Owner-editable personalization fields on `users/{uid}` are strictly bounded in `firestore.rules`:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `bio` | `string` (optional) | Single-line learner bio or study focus (`0..160` characters, no newline characters; empty string clears). |
+| `avatar` | `UserAvatar` (optional) | Preset STEM avatar `{ icon: "initials" \| "sigma" \| "pi" \| "lambda" \| "compass" \| "network" \| "sparkles" \| "calculator", color: "indigo" \| "emerald" \| "amber" \| "rose" \| "sky" \| "violet" }`. |
+| `photoDataUrl` | `string \| null` (optional) | Client-cropped (`256×256`) raster base64 data URL (`image/webp`, `image/jpeg`, or `image/png`, max `100,000` characters; SVG rejected; `null` removes the custom photo and reverts to `avatar`). |
+| `pinnedAchievements` | `AchievementId[]` (optional) | Up to 3 unique `AchievementId` values showcased on the learner's hero profile card. |
+
+---
+
+## 6. `users/{uid}` Profile Personalization Fields
+
+Academic enrollment fields (`academicProfile`, `academicProfileComplete`, `lastAcademicProfileEdit`) are removed. Owners may update the following bounded personalization fields alongside `displayName`, `preferences`, and `updatedAt`:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `bio` | `string` (optional) | Single-line learner bio or focus (`0..160` chars, no `\r`/`\n`). |
+| `avatar` | `UserAvatar` (optional) | Preset badge `{ icon: AvatarIconId, color: AvatarColorId }`. |
+| `photoDataUrl` | `string \| null` (optional) | Square-cropped compressed raster base64 data URL (`data:image/(webp\|jpeg\|png);base64,...`, $\le 100{,}000$ chars) or `null` when removed. |
+| `pinnedAchievements` | `AchievementId[]` (optional) | Up to 3 unique earned achievement identifiers showcased on the profile hero card. |

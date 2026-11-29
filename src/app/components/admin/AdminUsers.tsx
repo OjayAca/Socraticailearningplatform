@@ -6,11 +6,8 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   CheckCircle2,
   Eye,
-  GraduationCap,
-  Loader2,
   Mail,
   MoreVertical,
-  Pencil,
   ShieldAlert,
   UserCheck,
   UserX,
@@ -20,7 +17,6 @@ import { collection, getDocs, type DocumentData } from "firebase/firestore";
 import { accountActions, type AccountAction } from "@/lib/account-transitions";
 import { db } from "@/lib/firebase";
 import {
-  adminEditAcademicProfile,
   adminManageUser,
   adminSyncEmailVerification,
 } from "@/lib/secure-api";
@@ -41,7 +37,6 @@ import {
   paginateSlice,
   searchableUser,
   statusBadgeClass,
-  type SearchableAcademicProfile,
   type TimestampLike,
 } from "./admin-utils";
 
@@ -53,14 +48,6 @@ const ROLE_FILTERS = ["all", "student", "admin"] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number];
 type RoleFilter = (typeof ROLE_FILTERS)[number];
 
-/** Academic profile fields stored on student user documents. */
-interface AcademicProfileRecord extends SearchableAcademicProfile {
-  studentNumber?: string;
-  course?: string;
-  yearLevel?: string;
-  section?: string;
-}
-
 /** Strict Firestore user account record rendered by {@link SecureAdminUsers}. */
 export interface AdminUserRecord {
   id: string;
@@ -70,11 +57,11 @@ export interface AdminUserRecord {
   emailVerified?: boolean;
   role?: string;
   status?: string;
+  bio?: string;
   createdAt?: TimestampLike;
   updatedAt?: TimestampLike;
   consentVersion?: string;
   consentAcceptedAt?: TimestampLike;
-  academicProfile?: AcademicProfileRecord | null;
 }
 
 interface PendingAccountAction {
@@ -83,23 +70,12 @@ interface PendingAccountAction {
   action: "suspend" | "deactivate";
 }
 
-interface AcademicFormValues {
-  course: string;
-  yearLevel: string;
-  section: string;
-}
-
 interface MenuPosition {
   top: number;
   right: number;
 }
 
 function toAdminUserRecord(id: string, data: DocumentData): AdminUserRecord {
-  const rawAcademic =
-    data.academicProfile && typeof data.academicProfile === "object"
-      ? (data.academicProfile as Record<string, unknown>)
-      : null;
-
   return {
     id,
     uid: typeof data.uid === "string" ? data.uid : id,
@@ -108,35 +84,16 @@ function toAdminUserRecord(id: string, data: DocumentData): AdminUserRecord {
     emailVerified: typeof data.emailVerified === "boolean" ? data.emailVerified : undefined,
     role: typeof data.role === "string" ? data.role : undefined,
     status: typeof data.status === "string" ? data.status : undefined,
+    bio: typeof data.bio === "string" && data.bio.trim() ? data.bio.trim() : undefined,
     createdAt: data.createdAt as TimestampLike,
     updatedAt: data.updatedAt as TimestampLike,
     consentVersion: typeof data.consentVersion === "string" ? data.consentVersion : undefined,
     consentAcceptedAt: data.consentAcceptedAt as TimestampLike,
-    academicProfile: rawAcademic
-      ? {
-          studentNumber:
-            typeof rawAcademic.studentNumber === "string"
-              ? rawAcademic.studentNumber
-              : undefined,
-          course: typeof rawAcademic.course === "string" ? rawAcademic.course : undefined,
-          yearLevel:
-            typeof rawAcademic.yearLevel === "string" ? rawAcademic.yearLevel : undefined,
-          section: typeof rawAcademic.section === "string" ? rawAcademic.section : undefined,
-        }
-      : null,
   };
 }
 
 function getUserDisplayLabel(user: AdminUserRecord): string {
   return user.displayName ?? user.email ?? user.id;
-}
-
-function canEditAcademicInfo(user: AdminUserRecord): boolean {
-  return (
-    user.role === "student" &&
-    user.status !== "anonymized" &&
-    Boolean(user.academicProfile)
-  );
 }
 
 function getActionMenuLabel(action: AccountAction): string {
@@ -154,7 +111,6 @@ interface UserRowActionMenuProps {
   user: AdminUserRecord;
   disabled: boolean;
   onViewProfile: (user: AdminUserRecord) => void;
-  onEditAcademic: (user: AdminUserRecord) => void;
   onAccountAction: (user: AdminUserRecord, action: AccountAction) => void;
 }
 
@@ -162,7 +118,6 @@ function UserRowActionMenu({
   user,
   disabled,
   onViewProfile,
-  onEditAcademic,
   onAccountAction,
 }: UserRowActionMenuProps) {
   const [open, setOpen] = useState(false);
@@ -173,7 +128,6 @@ function UserRowActionMenu({
 
   const displayLabel = getUserDisplayLabel(user);
   const availableAccountActions = accountActions(user.status, user.role);
-  const showAcademicEdit = canEditAcademicInfo(user);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false);
@@ -300,21 +254,6 @@ function UserRowActionMenu({
         <span>View Profile</span>
       </button>
 
-      {showAcademicEdit && (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            setOpen(false);
-            onEditAcademic(user);
-          }}
-          className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:bg-slate-800"
-        >
-          <Pencil aria-hidden="true" className="h-4 w-4 text-indigo-500" />
-          <span>Edit Academic Information</span>
-        </button>
-      )}
-
       {availableAccountActions.length > 0 && (
         <div
           role="separator"
@@ -380,13 +319,11 @@ function UserRowActionMenu({
 interface ProfileDetailDialogProps {
   user: AdminUserRecord | null;
   onOpenChange: (open: boolean) => void;
-  onEditAcademic: (user: AdminUserRecord) => void;
 }
 
 function ProfileDetailDialog({
   user,
   onOpenChange,
-  onEditAcademic,
 }: ProfileDetailDialogProps) {
   const displayLabel = user ? getUserDisplayLabel(user) : "";
   const verificationLabel =
@@ -407,7 +344,7 @@ function ProfileDetailDialog({
                 {displayLabel}
               </DialogPrimitive.Title>
               <DialogPrimitive.Description className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                User profile, verification status, and academic enrollment metadata.
+                User profile and verification metadata.
               </DialogPrimitive.Description>
             </div>
             <DialogPrimitive.Close
@@ -479,60 +416,14 @@ function ProfileDetailDialog({
                 </div>
               </dl>
 
-              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                    <GraduationCap aria-hidden="true" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    Academic Information
-                  </h3>
-                  {canEditAcademicInfo(user) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenChange(false);
-                        onEditAcademic(user);
-                      }}
-                      className="text-xs font-bold text-indigo-600 hover:underline dark:text-indigo-400"
-                    >
-                      Edit Academic Information
-                    </button>
-                  )}
-                </div>
-                {user.academicProfile ? (
-                  <dl className="mt-3 grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <dt className="text-xs text-slate-500 dark:text-slate-400">
-                        Student Number
-                      </dt>
-                      <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                        {user.academicProfile.studentNumber ?? "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-slate-500 dark:text-slate-400">Course</dt>
-                      <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                        {user.academicProfile.course ?? "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-slate-500 dark:text-slate-400">Year level</dt>
-                      <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                        {user.academicProfile.yearLevel ?? "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-slate-500 dark:text-slate-400">Section</dt>
-                      <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                        {user.academicProfile.section ?? "—"}
-                      </dd>
-                    </div>
-                  </dl>
-                ) : (
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                    No academic enrollment profile attached to this account.
+              {user.bio && (
+                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Learning focus / bio
                   </p>
-                )}
-              </div>
+                  <p className="mt-1 text-sm text-slate-800 dark:text-slate-200">{user.bio}</p>
+                </div>
+              )}
 
               <div className="flex justify-end">
                 <DialogPrimitive.Close asChild>
@@ -552,161 +443,10 @@ function ProfileDetailDialog({
   );
 }
 
-interface AcademicProfileDialogProps {
-  user: AdminUserRecord | null;
-  onClose: () => void;
-  onSaved: () => Promise<void>;
-}
-
-function AcademicProfileDialog({
-  user,
-  onClose,
-  onSaved,
-}: AcademicProfileDialogProps) {
-  const [values, setValues] = useState<AcademicFormValues>({
-    course: user?.academicProfile?.course ?? "",
-    yearLevel: user?.academicProfile?.yearLevel ?? "",
-    section: user?.academicProfile?.section ?? "",
-  });
-  const [editReason, setEditReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState("");
-
-  function handleOpenChange(nextOpen: boolean) {
-    if (busy && !nextOpen) return;
-    if (!nextOpen) onClose();
-  }
-
-  return (
-    <DialogPrimitive.Root open={Boolean(user)} onOpenChange={handleOpenChange}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />
-        <DialogPrimitive.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90dvh] w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 text-slate-950 shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <DialogPrimitive.Title className="text-lg font-bold text-slate-950 dark:text-white">
-                Edit Academic Information
-              </DialogPrimitive.Title>
-              <DialogPrimitive.Description className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {user
-                  ? `Update course, year level, and section for ${getUserDisplayLabel(user)}. Authentication credentials are managed separately in Firebase Console.`
-                  : ""}
-              </DialogPrimitive.Description>
-            </div>
-            <DialogPrimitive.Close
-              disabled={busy}
-              aria-label="Close academic profile dialog"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-            >
-              <X aria-hidden="true" className="h-4 w-4" />
-            </DialogPrimitive.Close>
-          </div>
-
-          {user && (
-            <form
-              aria-label={`Edit academic profile for ${getUserDisplayLabel(user)}`}
-              className="mt-5 space-y-3.5"
-              onSubmit={async (event) => {
-                event.preventDefault();
-                if (busy) return;
-                setBusy(true);
-                setFormError("");
-                try {
-                  await adminEditAcademicProfile({
-                    userId: user.id,
-                    course: values.course,
-                    yearLevel: values.yearLevel,
-                    section: values.section,
-                    reason: editReason,
-                  });
-                  await onSaved();
-                  onClose();
-                } catch (cause) {
-                  setFormError(errorMessage(cause, "Profile update failed."));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              {(
-                [
-                  ["course", "Course"],
-                  ["yearLevel", "Year level"],
-                  ["section", "Section"],
-                ] as const
-              ).map(([key, label]) => (
-                <label
-                  key={key}
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  {label}
-                  <input
-                    aria-label={label}
-                    className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    required
-                    maxLength={100}
-                    disabled={busy}
-                    value={values[key]}
-                    onChange={(event) =>
-                      setValues((prev) => ({ ...prev, [key]: event.target.value }))
-                    }
-                  />
-                </label>
-              ))}
-
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Profile edit reason
-                <input
-                  aria-label="Profile edit reason"
-                  className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  required
-                  minLength={8}
-                  maxLength={1000}
-                  disabled={busy}
-                  value={editReason}
-                  onChange={(event) => setEditReason(event.target.value)}
-                />
-                <span className="mt-1 block font-normal text-slate-500 dark:text-slate-400">
-                  Minimum 8 characters required ({editReason.trim().length}/8).
-                </span>
-              </label>
-
-              {formError && (
-                <Alert tone="error" className="text-xs">
-                  {formError}
-                </Alert>
-              )}
-
-              <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={onClose}
-                  className="min-h-11 rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50"
-                >
-                  {busy && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-                  <span>{busy ? "Saving..." : "Save academic profile"}</span>
-                </button>
-              </div>
-            </form>
-          )}
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
-  );
-}
-
 /**
  * Redesigned administrator user directory featuring a 5-column table, search and role/status
  * filtering, client-side pagination, accessible per-row three-dot action menus, profile inspection,
- * separated academic profile editing, and audited status confirmation dialogs.
+ * and audited status confirmation dialogs.
  *
  * @returns The rendered user management view inside {@link AdminShell}.
  */
@@ -725,7 +465,6 @@ export function SecureAdminUsers() {
   const [syncingVerification, setSyncingVerification] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAccountAction | null>(null);
   const [profileUser, setProfileUser] = useState<AdminUserRecord | null>(null);
-  const [editingUser, setEditingUser] = useState<AdminUserRecord | null>(null);
 
   const load = useCallback(async () => {
     if (!db) return;
@@ -818,7 +557,7 @@ export function SecureAdminUsers() {
     <AdminShell active="users">
       <PageTitle
         title="User Account Management"
-        description="Search learner profiles, inspect academic records, and manage application access. Use Firebase Console for privileged Authentication operations."
+        description="Search learner profiles and manage application access. Use Firebase Console for privileged Authentication operations."
       />
 
       {error && (
@@ -982,22 +721,6 @@ export function SecureAdminUsers() {
                           <p className="font-bold text-slate-900 dark:text-slate-100">
                             {user.displayName ?? "Unnamed user"}
                           </p>
-                          {user.academicProfile?.course && (
-                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                              {[
-                                user.academicProfile.studentNumber,
-                                user.academicProfile.course,
-                                user.academicProfile.yearLevel
-                                  ? `Year ${user.academicProfile.yearLevel}`
-                                  : undefined,
-                                user.academicProfile.section
-                                  ? `Sec ${user.academicProfile.section}`
-                                  : undefined,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </p>
-                          )}
                         </td>
                         <td className="p-4 text-slate-600 dark:text-slate-300">
                           {user.email ?? "—"}
@@ -1019,7 +742,6 @@ export function SecureAdminUsers() {
                             user={user}
                             disabled={busyUserKey !== null}
                             onViewProfile={setProfileUser}
-                            onEditAcademic={setEditingUser}
                             onAccountAction={handleMenuAccountAction}
                           />
                         </td>
@@ -1045,17 +767,6 @@ export function SecureAdminUsers() {
         user={profileUser}
         onOpenChange={(open) => {
           if (!open) setProfileUser(null);
-        }}
-        onEditAcademic={(selected) => setEditingUser(selected)}
-      />
-
-      <AcademicProfileDialog
-        key={editingUser?.id ?? "none"}
-        user={editingUser}
-        onClose={() => setEditingUser(null)}
-        onSaved={async () => {
-          setStatusMessage("Academic profile updated.");
-          await load();
         }}
       />
 

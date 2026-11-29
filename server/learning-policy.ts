@@ -13,7 +13,115 @@ export const ADAPTIVE_POLICY = Object.freeze({
   advanceAccuracy: 80, advanceReasoning: 80, advanceMethod: 80, advanceJustification: 80, advanceLogicalValidity: 80,
   reduceBelow: 50, repeatedDifficultyCount: 2, maxHintsPerIndependentSession: 1,
   independentFraction: 0.8, maxCorrectionCyclesForAdvance: 1,
+  arithmeticErrorAloneLowersDifficulty: true,
 });
+
+export interface AdaptivePolicyConfig {
+  version: string;
+  window: number;
+  minimumSessions: number;
+  advanceAccuracy: number;
+  advanceReasoning: number;
+  advanceMethod: number;
+  advanceJustification: number;
+  advanceLogicalValidity: number;
+  reduceBelow: number;
+  repeatedDifficultyCount: number;
+  maxHintsPerIndependentSession: number;
+  independentFraction: number;
+  maxCorrectionCyclesForAdvance: number;
+  arithmeticErrorAloneLowersDifficulty: boolean;
+}
+
+export interface ManagedDifficultyPolicyRecord {
+  id?: string;
+  subjectId?: string | null;
+  topicId?: string | null;
+  minimumCompletedSessions?: number;
+  increaseScoreThreshold?: number;
+  decreaseScoreThreshold?: number;
+  maxHintsForIncrease?: number;
+  arithmeticErrorAloneLowersDifficulty?: boolean;
+  status?: string;
+}
+
+/**
+ * Resolves the effective adaptive difficulty policy for a subject/topic from approved
+ * `difficulty_policies` records using precedence: topic-specific -> subject-level -> global -> default.
+ *
+ * @param records - Difficulty policy documents loaded from Firestore.
+ * @param subjectId - Optional subject identifier.
+ * @param topicId - Optional topic identifier.
+ * @returns Effective adaptive policy configuration.
+ */
+export function resolveAdaptivePolicy(
+  records: readonly ManagedDifficultyPolicyRecord[],
+  subjectId?: string | null,
+  topicId?: string | null,
+): AdaptivePolicyConfig {
+  const approved = records.filter((record) => record && record.status === "approved");
+  const matched =
+    (topicId
+      ? approved.find(
+          (record) =>
+            record.topicId === topicId &&
+            (!record.subjectId || !subjectId || record.subjectId === subjectId),
+        )
+      : undefined) ??
+    (subjectId
+      ? approved.find((record) => !record.topicId && record.subjectId === subjectId)
+      : undefined) ??
+    approved.find((record) => !record.topicId && !record.subjectId);
+
+  if (!matched) {
+    return { ...ADAPTIVE_POLICY };
+  }
+
+  const increaseThreshold =
+    typeof matched.increaseScoreThreshold === "number" &&
+    Number.isFinite(matched.increaseScoreThreshold) &&
+    matched.increaseScoreThreshold >= 0 &&
+    matched.increaseScoreThreshold <= 100
+      ? matched.increaseScoreThreshold
+      : ADAPTIVE_POLICY.advanceAccuracy;
+  const decreaseThreshold =
+    typeof matched.decreaseScoreThreshold === "number" &&
+    Number.isFinite(matched.decreaseScoreThreshold) &&
+    matched.decreaseScoreThreshold >= 0 &&
+    matched.decreaseScoreThreshold <= 100 &&
+    matched.decreaseScoreThreshold <= increaseThreshold
+      ? matched.decreaseScoreThreshold
+      : ADAPTIVE_POLICY.reduceBelow;
+  const minimumSessions =
+    typeof matched.minimumCompletedSessions === "number" &&
+    Number.isInteger(matched.minimumCompletedSessions) &&
+    matched.minimumCompletedSessions >= 1
+      ? matched.minimumCompletedSessions
+      : ADAPTIVE_POLICY.minimumSessions;
+  const maxHints =
+    typeof matched.maxHintsForIncrease === "number" &&
+    Number.isInteger(matched.maxHintsForIncrease) &&
+    matched.maxHintsForIncrease >= 0
+      ? matched.maxHintsForIncrease
+      : ADAPTIVE_POLICY.maxHintsPerIndependentSession;
+
+  return {
+    ...ADAPTIVE_POLICY,
+    version: matched.id ? `managed-policy:${matched.id}` : ADAPTIVE_POLICY.version,
+    minimumSessions,
+    advanceAccuracy: increaseThreshold,
+    advanceReasoning: increaseThreshold,
+    advanceMethod: increaseThreshold,
+    advanceJustification: increaseThreshold,
+    advanceLogicalValidity: increaseThreshold,
+    reduceBelow: decreaseThreshold,
+    maxHintsPerIndependentSession: maxHints,
+    arithmeticErrorAloneLowersDifficulty:
+      typeof matched.arithmeticErrorAloneLowersDifficulty === "boolean"
+        ? matched.arithmeticErrorAloneLowersDifficulty
+        : ADAPTIVE_POLICY.arithmeticErrorAloneLowersDifficulty,
+  };
+}
 const levels: Difficulty[] = ["Basic", "Intermediate", "Advanced"];
 const criteria = ["accuracy", "logicalValidity", "methodSelection", "explanationQuality"] as const;
 const conceptualCategories = new Set([
@@ -36,7 +144,7 @@ const completionTime = (s: any): number => new Date(s.submittedAt).getTime();
  * @param maxSubstantiveHints - Maximum allowed Level 1 (`targeted_hint`) support events.
  * @returns True if the session was completed independently.
  */
-export function isIndependentSession(session: any, maxSubstantiveHints = ADAPTIVE_POLICY.maxHintsPerIndependentSession): boolean {
+export function isIndependentSession(session: any, maxSubstantiveHints: number = ADAPTIVE_POLICY.maxHintsPerIndependentSession): boolean {
   const history = Array.isArray(session.supportHistory) ? session.supportHistory : [];
   const substantiveHints = history.filter((h: any) => h.level && h.level !== "socratic_prompt");
   const hasHeavyHint = substantiveHints.some((h: any) =>
@@ -165,8 +273,9 @@ export function recommendDifficulty(
   workflowVersion: number,
   topicId?: string,
   misconceptionProfile?: Record<string, PersistentMisconceptionRecord>,
+  policyConfig?: AdaptivePolicyConfig,
 ) {
-  const policy = ADAPTIVE_POLICY;
+  const policy: AdaptivePolicyConfig = policyConfig ?? ADAPTIVE_POLICY;
   const seen = new Set<string>();
   const recent = sessions.filter(s => s.workflowVersion === workflowVersion && s.status === "submitted"
     && s.statsCommittedAt && (s.instructionalLevel ?? s.difficulty) === current && (!topicId || s.topicId === topicId)
@@ -238,7 +347,17 @@ export function recommendDifficulty(
   const methodSelectionMean = mean(s => percent(s, "methodSelection"));
   const justificationMean = mean(s => percent(s, "explanationQuality"));
   const reasoningMean = mean(reasoning);
-  const repeatedDifficulties = recent.filter(s => percent(s,"accuracy") < policy.reduceBelow || reasoning(s) < policy.reduceBelow).length;
+  const isArithmeticOnlyDifficulty = (s: any): boolean => {
+    if (policy.arithmeticErrorAloneLowersDifficulty) return false;
+    if (reasoning(s) < policy.reduceBelow) return false;
+    const summary = (Array.isArray(s.diagnosisSummary) ? s.diagnosisSummary : []).filter(
+      (c: unknown): c is string => typeof c === "string" && c !== "none" && c !== "unrecognized_alternative",
+    );
+    return summary.length > 0 && summary.every((c: string) => c === "computational_error");
+  };
+  const repeatedDifficulties = recent.filter(s =>
+    reasoning(s) < policy.reduceBelow || (percent(s, "accuracy") < policy.reduceBelow && !isArithmeticOnlyDifficulty(s)),
+  ).length;
 
   const evidence = {
     topicId: topicId ?? recent[0]?.topicId ?? null, currentDifficulty: current,
@@ -259,10 +378,14 @@ export function recommendDifficulty(
   // Asymmetric stability control:
   // Immediate remediation is allowed when >= repeatedDifficultyCount (2) sessions at Intermediate/Advanced show severe difficulty,
   // even before reaching the 3-session advancement window.
+  const remediationMisconceptions = policy.arithmeticErrorAloneLowersDifficulty
+    ? recurringMisconceptions
+    : recurringMisconceptions.filter((category) => category !== "computational_error");
+
   const needsImmediateRemediation = recent.length >= policy.repeatedDifficultyCount && (
     ((evidence.accuracy! < policy.reduceBelow || evidence.reasoning! < policy.reduceBelow)
       && evidence.repeatedDifficulties >= policy.repeatedDifficultyCount)
-    || (recurringMisconceptions.length > 0 && (evidence.reasoning! < policy.advanceReasoning || evidence.methodSelection! < policy.advanceMethod))
+    || (remediationMisconceptions.length > 0 && (evidence.reasoning! < policy.advanceReasoning || evidence.methodSelection! < policy.advanceMethod))
   );
 
   if (needsImmediateRemediation && (recent.length >= policy.minimumSessions || current !== "Basic")) {

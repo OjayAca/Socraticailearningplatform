@@ -5,7 +5,13 @@ import { bounded, evaluateFunction, evaluateLogic, invalid } from './custom-prob
 import { METHOD_REFERENCES } from './method-references';
 export { ProblemInputError } from './custom-problem-parser';
 export type { VerifiedGivens } from './custom-problem-grammar';
-function safePilotHints(operation: string): NonNullable<PrivateProblemReference["safeHints"]> {
+/**
+ * Builds fallback progressive Socratic hints across all seven reasoning phases.
+ *
+ * @param operationLabel - Operation, formula, or topic label for targeted hints.
+ * @returns Phase-indexed support prompt map.
+ */
+export function buildSafeHints(operationLabel: string): NonNullable<PrivateProblemReference["safeHints"]> {
   const prompts: Record<ReasoningPhase, string> = {
     problem_understanding: "What quantity does the question ask you to determine?",
     relevant_information_identification: "List the given values and distinguish them from the unknown.",
@@ -21,7 +27,7 @@ function safePilotHints(operation: string): NonNullable<PrivateProblemReference[
       socratic_prompt: [prompts[phase]],
       targeted_hint: [isUnderstanding
         ? `Identify the given values or objects and state what the question asks you to find. ${prompts[phase]}`
-        : `Focus on the meaning of ${operation}. ${prompts[phase]}`],
+        : `Focus on the meaning of ${operationLabel}. ${prompts[phase]}`],
       stronger_hint: [isUnderstanding
         ? "Separate what is already given in the problem statement from the target quantity or object you need to determine."
         : "Separate the setup from the calculation. Explain the relevant assumption before using the values."],
@@ -61,20 +67,32 @@ export function solveVerifiedProblem(givens: VerifiedGivens): PrivateProblemRefe
   const counting = ['product','permutation','combination'].includes(operation);
   if (typeof result === 'number') { bounded(result, counting ? Number.MAX_SAFE_INTEGER : 1e12); if (counting && !Number.isSafeInteger(result)) invalid('Use smaller counting inputs for an exact result.'); }
   const answer = Array.isArray(result) ? `{${result.join(', ')}}` : String(result);
-  const safeHints = safePilotHints(operation);
+  const safeHints = buildSafeHints(operation);
   return { methodReference:METHOD_REFERENCES[operation], formulaTheoremConditions:METHOD_REFERENCES[operation].conditions, expectedConcepts: [operation], requiredFormula: operation, solutionSteps: [setup, `The ${operation} is ${answer}.`], finalAnswer: answer,
     answerSpecification: typeof result === 'boolean' ? { kind: 'truth', value: result } : Array.isArray(result) ? { kind: 'set', values: result } : { kind: 'number', value: result, tolerance: counting ? 0 : 0.000001 },
     interpretation: `This result represents the requested ${operation} for the confirmed givens.`, safeHints,
     socraticPrompts: Object.fromEntries(REASONING_PHASES.map(phase => [phase, safeHints[phase]!.socratic_prompt![0]])), rubricVersion: 'pilot-v5-draft' };
 }
-function combinedQuestion(question: string, latex: string) {
+/**
+ * Combines plain-text problem input and optional LaTeX notation into a single problem statement.
+ * Replaces a single `[math]` placeholder when present, or appends notation cleanly when omitted.
+ *
+ * @param question - Student's problem statement text.
+ * @param latex - Optional LaTeX mathematical expression.
+ * @returns Combined problem statement string.
+ */
+export function combineProblemText(question: string, latex = ''): string {
   if (typeof question !== 'string' || question.length > 2000 || typeof latex !== 'string' || latex.length > 2000) invalid('Problem text and notation must each be at most 2000 characters.');
-  if (latex && question.split('[math]').length !== 2) invalid('Place [math] exactly once in your sentence where the optional notation belongs.');
-  return latex ? question.replace('[math]', () => latex) : question;
+  const trimmedLatex = latex.trim();
+  if (!trimmedLatex) return question;
+  const placeholderCount = question.split('[math]').length - 1;
+  if (placeholderCount > 1) invalid('Place [math] at most once in your problem where the notation belongs.');
+  if (placeholderCount === 1) return question.replace('[math]', () => latex);
+  return `${question.trim()} ${trimmedLatex}`.trim();
 }
 
 export function verifyOwnProblem(question: string, latex = '') {
-  const { family, givens } = classifyVerifiedProblem(combinedQuestion(question, latex));
+  const { family, givens } = classifyVerifiedProblem(combineProblemText(question, latex));
   return { family, givens, reference: solveVerifiedProblem(givens), description: describeGivens(givens) };
 }
 
@@ -83,7 +101,7 @@ function describeGivens(givens: VerifiedGivens) {
 }
 
 export function verifiedConfirmation(question: string, topic: string, latex = '', difficulty = '') {
-  const givens = parseVerifiedProblem(combinedQuestion(question, latex), topic);
+  const givens = parseVerifiedProblem(combineProblemText(question, latex), topic);
   solveVerifiedProblem(givens);
   return { givens, confirmationHash: JSON.stringify({ question: question.trim(), topic, latex, difficulty, givens }), description: describeGivens(givens) };
 }

@@ -243,5 +243,36 @@ describe("scorecard presentation", () => {
       "The image is \\(f(A) = \\{2, 3, 4, 5, 6\\}\\).",
       "Used substitution for each element of A.",
     ]);
+    expect(presented.criteria[0].indicators).toBeUndefined();
+  });
+
+  it("preserves optional indicators on structured-rubric-v3 scorecards without inventing them on legacy records", () => {
+    const presented = presentScorecard({
+      total: 100,
+      rubricVersion: "structured-rubric-v3",
+      feedback: "Full mastery.",
+      criteria: {
+        accuracy: {
+          category: "accuracy",
+          score: 25,
+          indicators: {
+            mathematicalExecution: "full",
+            intermediateSteps: "full",
+            notationAndPrecision: "full",
+          },
+          evidence: ["4 + 8 + 12 = 24, 24 / 3 = 8"],
+          reason: "Accurate.",
+          improvementAdvice: "None",
+          confidence: "high",
+          source: "hybrid",
+        },
+      },
+    });
+
+    expect(presented.criteria[0].indicators).toEqual({
+      mathematicalExecution: "full",
+      intermediateSteps: "full",
+      notationAndPrecision: "full",
+    });
   });
 });

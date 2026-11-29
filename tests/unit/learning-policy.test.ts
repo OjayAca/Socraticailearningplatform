@@ -5,6 +5,8 @@ import {
   ADAPTIVE_POLICY,
   effectiveSessionCorrections,
   isIndependentSession,
+  recommendDifficulty,
+  resolveAdaptivePolicy,
   updateMisconceptionProfile,
 } from "../../server/learning-policy";
 
@@ -133,5 +135,109 @@ describe("topic mastery policy",()=>{
     const remediated = recommendation("Intermediate", subMasteryRecurring, "topic");
     expect(remediated.recommendedDifficulty).toBe("Basic");
     expect(remediated.decision).toBe("remediation");
+  });
+
+  it("resolves approved difficulty_policies by precedence (topic -> subject -> global -> default) and honors arithmeticErrorAloneLowersDifficulty", () => {
+    const records = [
+      {
+        id: "draft-topic",
+        subjectId: "quantitative-methods",
+        topicId: "quantitative-methods-functions",
+        minimumCompletedSessions: 1,
+        increaseScoreThreshold: 50,
+        decreaseScoreThreshold: 20,
+        maxHintsForIncrease: 3,
+        arithmeticErrorAloneLowersDifficulty: false,
+        status: "draft",
+      },
+      {
+        id: "global",
+        subjectId: null,
+        topicId: null,
+        minimumCompletedSessions: 4,
+        increaseScoreThreshold: 85,
+        decreaseScoreThreshold: 40,
+        maxHintsForIncrease: 2,
+        arithmeticErrorAloneLowersDifficulty: true,
+        status: "approved",
+      },
+      {
+        id: "subject-qm",
+        subjectId: "quantitative-methods",
+        topicId: null,
+        minimumCompletedSessions: 3,
+        increaseScoreThreshold: 75,
+        decreaseScoreThreshold: 45,
+        maxHintsForIncrease: 1,
+        arithmeticErrorAloneLowersDifficulty: false,
+        status: "approved",
+      },
+      {
+        id: "topic-stats",
+        subjectId: "quantitative-methods",
+        topicId: "quantitative-methods-descriptive-statistics",
+        minimumCompletedSessions: 2,
+        increaseScoreThreshold: 70,
+        decreaseScoreThreshold: 50,
+        maxHintsForIncrease: 2,
+        arithmeticErrorAloneLowersDifficulty: false,
+        status: "approved",
+      },
+    ];
+
+    expect(
+      resolveAdaptivePolicy(records, "quantitative-methods", "quantitative-methods-descriptive-statistics"),
+    ).toMatchObject({
+      version: "managed-policy:topic-stats",
+      minimumSessions: 2,
+      advanceAccuracy: 70,
+      arithmeticErrorAloneLowersDifficulty: false,
+    });
+    expect(
+      resolveAdaptivePolicy(records, "quantitative-methods", "quantitative-methods-functions"),
+    ).toMatchObject({
+      version: "managed-policy:subject-qm",
+      minimumSessions: 3,
+      advanceAccuracy: 75,
+      arithmeticErrorAloneLowersDifficulty: false,
+    });
+    expect(resolveAdaptivePolicy(records, "discrete-mathematics", "discrete-mathematics-logic")).toMatchObject({
+      version: "managed-policy:global",
+      minimumSessions: 4,
+      advanceAccuracy: 85,
+    });
+    expect(resolveAdaptivePolicy([], "discrete-mathematics", "discrete-mathematics-logic")).toEqual(ADAPTIVE_POLICY);
+
+    const arithmeticOnlySessions = history(19, "Intermediate", 2).map((s) => ({
+      ...s,
+      diagnosisSummary: ["computational_error"],
+      scorecard: {
+        criteria: {
+          accuracy: { score: 8 },
+          logicalValidity: { score: 19 },
+          methodSelection: { score: 19 },
+          explanationQuality: { score: 19 },
+        },
+      },
+    }));
+    const policyNoArithmeticDrop = resolveAdaptivePolicy(
+      records,
+      "quantitative-methods",
+      "quantitative-methods-descriptive-statistics",
+    );
+    const maintained = recommendDifficulty(
+      "Intermediate",
+      arithmeticOnlySessions,
+      6,
+      "topic",
+      undefined,
+      policyNoArithmeticDrop,
+    );
+    expect(maintained.recommendedDifficulty).toBe("Intermediate");
+    expect(maintained.decision).not.toBe("remediation");
+
+    const defaultDrops = recommendDifficulty("Intermediate", arithmeticOnlySessions, 6, "topic");
+    expect(defaultDrops.recommendedDifficulty).toBe("Basic");
+    expect(defaultDrops.decision).toBe("remediation");
   });
 });

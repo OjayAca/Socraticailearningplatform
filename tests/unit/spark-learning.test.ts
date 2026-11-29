@@ -63,8 +63,6 @@ describe("Spark assignment and persistence", () => {
       email: "newstudent@test.invalid",
       role: "student",
       status: "active",
-      academicProfile: null,
-      academicProfileComplete: false,
     });
     expect(memory.records.has("pilot_roster/newstudent")).toBe(false);
     expect(memory.records.get("users/newstudent/consents/notice")).toMatchObject({ version: "notice", source: "web" });

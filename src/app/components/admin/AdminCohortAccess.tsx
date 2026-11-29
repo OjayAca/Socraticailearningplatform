@@ -42,7 +42,6 @@ import {
   paginateSlice,
   searchableUser,
   statusBadgeClass,
-  type SearchableAcademicProfile,
   type TimestampLike,
 } from "./admin-utils";
 
@@ -77,7 +76,6 @@ interface FirestoreUserDoc {
   readonly role?: unknown;
   readonly status?: unknown;
   readonly emailVerified?: unknown;
-  readonly academicProfile?: SearchableAcademicProfile | null;
 }
 
 interface PilotRosterDoc {
@@ -95,7 +93,6 @@ interface MergedParticipantRecord {
   readonly emailVerificationRecorded: boolean;
   readonly admissionStatus: CohortAdmissionStatus;
   readonly rosterUpdatedAt: TimestampLike;
-  readonly academicProfile: SearchableAcademicProfile | null;
   readonly searchText: string;
 }
 
@@ -172,14 +169,6 @@ function normalizeAdmissionStatus(raw: unknown): CohortAdmissionStatus {
   if (raw === "admitted") return "admitted";
   if (raw === "revoked") return "revoked";
   return "not_admitted";
-}
-
-function buildAcademicSummary(profile: SearchableAcademicProfile | null): string | null {
-  if (!profile) return null;
-  const parts = [profile.course, profile.yearLevel, profile.section]
-    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    .map((item) => item.trim());
-  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /**
@@ -368,7 +357,6 @@ function AdminCohortAccess() {
         const emailVerificationRecorded = typeof data.emailVerified === "boolean";
         const emailVerified = data.emailVerified === true;
         const admissionStatus = normalizeAdmissionStatus(roster?.status);
-        const academicProfile = data.academicProfile ?? null;
 
         return {
           id,
@@ -379,7 +367,6 @@ function AdminCohortAccess() {
           emailVerificationRecorded,
           admissionStatus,
           rosterUpdatedAt: roster?.updatedAt ?? roster?.createdAt,
-          academicProfile,
           searchText: `${id} ${searchableUser(data)} ${admissionStatus} ${
             emailVerified ? "verified" : "unverified"
           }`.toLowerCase(),
@@ -869,7 +856,7 @@ function AdminCohortAccess() {
                     setParticipantSearch(value);
                     setParticipantPage(1);
                   }}
-                  placeholder="Search learner name, email, UID, or academic profile"
+                  placeholder="Search learner name, email, or UID"
                   ariaLabel="Search cohort participants"
                   clearAriaLabel="Clear participant search"
                   className="flex-1"
@@ -978,9 +965,6 @@ function AdminCohortAccess() {
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                         {paginatedParticipants.items.map((participant) => {
-                          const academicSummary = buildAcademicSummary(
-                            participant.academicProfile,
-                          );
                           const admitting =
                             busyRosterKey === `${participant.id}:admitted`;
                           const revoking =
@@ -996,7 +980,6 @@ function AdminCohortAccess() {
                                 </p>
                                 <p className="text-xs text-slate-500 dark:text-slate-400">
                                   {participant.email}
-                                  {academicSummary ? ` · ${academicSummary}` : ""}
                                 </p>
                                 <p className="mt-0.5 font-mono text-[11px] text-slate-400 dark:text-slate-500">
                                   UID: {participant.id}

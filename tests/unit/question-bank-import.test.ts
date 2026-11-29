@@ -35,7 +35,7 @@ describe('supplied question bank adapter', () => {
       expect(prepared.session.originalQuestion).toBe(r.problem.problemText);
       expect(prepared.session.releasedSolution).toBeNull();
       expect(prepared.session.scorecard).toBeNull();
-      expect(prepared.session.allowedSupport).toEqual(['socratic_prompt']);
+      expect(prepared.session.allowedSupport).toEqual(['socratic_prompt', 'targeted_hint', 'stronger_hint', 'partial_step']);
       expect(findForbiddenPublicKeys(prepared.session, false)).not.toContain('content.finalAnswer');
       expect(prepared.reference.finalAnswer).toBe(r.privateSolution.finalAnswer);
       expect(prepared.reference.sourceGuidance.alternativeMethods).toEqual(r.source.instructor_only.alternative_methods ?? null);

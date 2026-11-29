@@ -14,12 +14,39 @@ interface UserPreferences {
   liveAlertPopups: boolean;
 }
 
+export type AvatarIconId =
+  | "initials"
+  | "sigma"
+  | "pi"
+  | "lambda"
+  | "compass"
+  | "network"
+  | "sparkles"
+  | "calculator";
+
+export type AvatarColorId =
+  | "indigo"
+  | "emerald"
+  | "amber"
+  | "rose"
+  | "sky"
+  | "violet";
+
+export interface UserAvatar {
+  icon: AvatarIconId;
+  color: AvatarColorId;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
   emailVerified?: boolean;
   role: UserRole | null;
+  bio?: string;
+  avatar?: UserAvatar;
+  photoDataUrl?: string | null;
+  pinnedAchievements?: AchievementId[];
   createdAt: Timestamp;
   stats: UserStats;
   preferences: UserPreferences;

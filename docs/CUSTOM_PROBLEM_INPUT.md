@@ -1,6 +1,24 @@
 # Custom problem input
 
-Local implementation, 2026-10-17. This is a bounded deterministic validator connected to the existing secure Socratic service, not a universal solver. No deployment, production data changes or live AI activation were performed.
+Updated for free-form natural-language intake (`revise` branch, 2026-11-28). Uses a **two-tier hybrid pipeline** connected to the existing secure Socratic service: deterministic validation & solving fast-path when input matches a canonical family, plus Gemini-backed natural-language trapping, topic classification, and reference generation when students type problems in their own words without any special formatting.
+
+## Two-tier hybrid intake flow
+
+1. **Mode-first, no formatting required in the UI (`SecureTaskStart.tsx`)**:
+   - Students first choose **Prepared Problem** (Subject → Topic) or **Own Problem** (straight to problem input).
+   - In **Own Problem**, there are no subject selection buttons—the backend automatically detects the subject and topic across all enabled topics, and students can type, paste, or enter LaTeX-only equations (minimum 4 combined characters, maximum 2000) without placeholder text.
+   - Optional LaTeX notation (`MathInput`) no longer requires a `[math]` placeholder; when `[math]` is omitted, `combineProblemText()` joins the text and LaTeX cleanly while preserving `[math]` substitution when provided.
+   - `SecureTaskStart` calls `startLearningSession` (`mode: "free_form"`) directly in a single request (`confirmationHash` is optional, while `previewVerifiedProblem` + `confirmationHash` verification remain supported).
+2. **Tier 1 — Deterministic Fast Path (`verifyOwnProblem`)**:
+   - Rejects curriculum-excluded content (`pigeonhole`, `regression`) immediately.
+   - If the text matches the bounded deterministic grammar (`src/lib/learning/custom-problem-grammar.ts`), `solveVerifiedProblem()` computes the exact `PrivateProblemReference` in JavaScript without an intake AI call (using `selectAutoDetectedTopic` when `subjectId` is omitted).
+3. **Tier 2 — AI Intake, Trapping, Consistency Checks & Adaptive Reference (`server/problem-intake.ts`)**:
+   - On non-canonical natural-language input, `LearningService.resolveOwnProblem` checks a server-only Firestore cache (`ai_problem_intakes/{uid}_{inputHash}`, 15-minute TTL, explicitly denied to clients in `firestore.rules`).
+   - On cache miss, it acquires `ai_locks/{uid}`, reserves shared quota, and calls `GeminiTutor.analyzeProblem(...)` (with Markdown code-fence stripping, `normalizeIntakePayload` cleanup, and bounded parse retries) using `PROBLEM_INTAKE_SYSTEM_PROMPT` and enabled `VALIDATED_TOPICS` (across both subjects in Auto-detect mode).
+   - **Trapping**: `off_topic`, `wrong_subject` (in explicit-subject mode, suggesting the other MINDGUIDE subject), `incomplete` (missing numbers/details), `not_a_problem`, `unsafe` (prompt injection), and excluded-curriculum prompts return HTTP `422 invalid-problem` with friendly guidance and create zero sessions.
+   - **Deterministic upgrade**: When Gemini maps a natural-language prompt to a `canonicalQuestion` within the 6 deterministic families, `validateAndBuildIntakeReference` upgrades it to `solveVerifiedProblem` (`resolutionSource: "deterministic_normalized"`).
+   - **Broader curriculum problems & self-checks**: For valid word problems outside the 6 deterministic families (e.g., Bayes' theorem, conditional probability, distributions, derivatives, proofs), `validateAndBuildIntakeReference` validates Gemini's structured `PrivateProblemReference`, verifies `finalAnswer` consistency against `answerSpecification` (`checkMath`) and `solutionSteps` arithmetic (`diagnoseArithmetic`), attaches fallback `safeHints` across all 7 phases, and maps to the real approved/enabled `topicId` so `learning_progress/{uid}` and approved `difficulty_policies` supply adaptive `instructionalLevel` and `activeTopicMisconceptions`.
+   - **Live operator probe**: Run `npm run ai:probe:intake -- --free-tier-confirmed` to test live Gemini intake classification/trapping without touching Firestore or student data.
 
 ## Topic scope
 

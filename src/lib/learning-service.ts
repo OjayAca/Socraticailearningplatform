@@ -65,8 +65,6 @@ async function bootstrap(input: any) {
         role: "student",
         status: "active",
         preferences: { liveAlertPopups: true },
-        academicProfile: null,
-        academicProfileComplete: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });

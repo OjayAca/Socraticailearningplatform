@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { REASONING_PHASES, RESPONSE_OUTCOMES, SOLVER_STAGES } from "../../../packages/contracts/src/index";
+import { REASONING_PHASES, RESPONSE_OUTCOMES, RUBRIC_INDICATOR_LEVELS, SOLVER_STAGES } from "../../../packages/contracts/src/index";
 
 if (typeof window !== "undefined") {
   z.config({ jitless: true });
@@ -22,7 +22,7 @@ const supportSummary = z.object({
   correctiveAttempts:num, selfCorrections:num, completedIndependentlyAfterSupport:bool,
 }).partial();
 const stage = z.object({stage:str, status:str, acceptedGates:num, totalGates:num});
-const criterion = z.object({category:str, score:num, evidence:strings, evidenceIds:strings,
+const criterion = z.object({category:str, score:num, indicators:z.record(str, z.enum(RUBRIC_INDICATOR_LEVELS)), evidence:strings, evidenceIds:strings,
   reason:str, improvementAdvice:str, confidence:str, source:str}).partial();
 const score = z.object({criteria:z.object({accuracy:criterion, logicalValidity:criterion,
   methodSelection:criterion, explanationQuality:criterion}).partial(), total:num, feedback:str,

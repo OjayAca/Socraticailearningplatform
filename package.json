@@ -42,6 +42,7 @@
     "test:rules": "node --import tsx scripts/test-spark-rules.ts",
     "ai:preflight": "node --import tsx scripts/ai-preflight.ts",
     "ai:probe": "node --conditions=react-server --import tsx scripts/ai-probe.ts",
+    "ai:probe:intake": "node --conditions=react-server --import tsx scripts/ai-intake-probe.ts",
     "start": "next start",
     "ai:health": "node --conditions=react-server --import tsx scripts/ai-health.ts",
     "migrate:curriculum": "node --import tsx scripts/migrate-curriculum.ts",

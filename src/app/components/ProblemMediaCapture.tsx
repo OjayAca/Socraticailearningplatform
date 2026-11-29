@@ -18,7 +18,7 @@ import {
 } from "@/lib/media/problem-media";
 
 export interface ProblemMediaCaptureProps {
-  subjectId: string;
+  subjectId?: string;
   disabled?: boolean;
   onExtracted: (result: { plainText: string; latex: string }) => void;
 }
@@ -116,7 +116,7 @@ export function ProblemMediaCapture({
     try {
       const response = await extractProblemFromMedia({
         file: preparedFile,
-        subjectId,
+        ...(subjectId ? { subjectId } : {}),
       });
       setExtractionResult(response);
       if (response.detected && response.problemText.trim().length > 0) {

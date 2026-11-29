@@ -18,6 +18,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { HelpDialog } from "./HelpDialog";
 import { MindGuideLogo } from "./MindGuideLogo";
 import { NotificationDrawer } from "./NotificationDrawer";
+import { UserAvatarBadge } from "./UserAvatarBadge";
 import {
   Sheet,
   SheetClose,
@@ -47,7 +48,6 @@ export function StudentShell({ active, children }: { active: string; children: R
   const { resolvedTheme, setTheme } = useTheme();
   const displayName = userProfile?.displayName?.trim() || "Student";
   const email = userProfile?.email || "Student account";
-  const initials = getInitials(displayName);
   const isDark = resolvedTheme === "dark";
 
   async function handleSignOut() {
@@ -139,9 +139,12 @@ export function StudentShell({ active, children }: { active: string; children: R
                 {email}
               </span>
             </span>
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-500/30">
-              {initials}
-            </span>
+            <UserAvatarBadge
+              size="sm"
+              displayName={displayName}
+              avatar={userProfile?.avatar}
+              photoDataUrl={userProfile?.photoDataUrl}
+            />
           </Link></Tooltip>
         </header>
 
@@ -219,16 +222,4 @@ function navLinkClass(isActive: boolean) {
     ? "bg-indigo-600 text-white shadow-sm shadow-indigo-600/20"
     : "text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-slate-800/80 dark:hover:text-slate-100"
     }`;
-}
-
-function getInitials(displayName: string) {
-  const initials = displayName
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase()
-    .slice(0, 2);
-
-  return initials || "ST";
 }
