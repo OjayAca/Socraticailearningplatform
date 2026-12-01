@@ -10,7 +10,7 @@ rules_version = '2';
 //   - email: string (required on create, 1..320 chars, equals auth.token.email, immutable)
 //   - role: 'student' | 'admin' ('student' on create, immutable by client)
 //   - status: 'active' | 'suspended' | 'deactivated' | 'anonymized' ('active' on create)
-//   - preferences: map { liveAlertPopups?: bool, theme?: 'light'|'dark'|'system', reducedMotion?: bool }
+//   - preferences: map { liveAlertPopups?: bool, theme?: 'light'|'dark'|'system', reducedMotion?: bool, mathTextSize?: 'normal'|'large', mathKeyboardDefaultOpen?: bool, confirmBeforeLeavingSession?: bool, alertCategories?: map { scorecardReady?: bool, sessionReviews?: bool, achievements?: bool } }
 //   - bio: optional string (0..160 chars, single-line)
 //   - avatar: optional map { icon: string, color: string }
 //   - photoDataUrl: optional null or bounded raster base64 data URL (<= 100000 chars)
@@ -76,11 +76,31 @@ service cloud.firestore {
     function ownSessionAfter(id) {
       return active() && getAfter(/databases/$(database)/documents/sessions/$(id)).data.studentId == request.auth.uid;
     }
+    function validAlertCategories(value) {
+      return value is map
+        && value.keys().hasOnly(['scorecardReady', 'sessionReviews', 'achievements'])
+        && (!('scorecardReady' in value) || value.scorecardReady is bool)
+        && (!('sessionReviews' in value) || value.sessionReviews is bool)
+        && (!('achievements' in value) || value.achievements is bool);
+    }
     function preferences(value) {
-      return value is map && value.keys().hasOnly(['liveAlertPopups', 'theme', 'reducedMotion'])
+      return value is map
+        && value.keys().hasOnly([
+          'liveAlertPopups',
+          'theme',
+          'reducedMotion',
+          'mathTextSize',
+          'mathKeyboardDefaultOpen',
+          'confirmBeforeLeavingSession',
+          'alertCategories'
+        ])
         && (!('liveAlertPopups' in value) || value.liveAlertPopups is bool)
-        && (!('theme' in value) || value.theme in ['light', 'dark', 'system'])
-        && (!('reducedMotion' in value) || value.reducedMotion is bool);
+        && (!('theme' in value) || (value.theme is string && value.theme in ['light', 'dark', 'system']))
+        && (!('reducedMotion' in value) || value.reducedMotion is bool)
+        && (!('mathTextSize' in value) || (value.mathTextSize is string && value.mathTextSize in ['normal', 'large']))
+        && (!('mathKeyboardDefaultOpen' in value) || value.mathKeyboardDefaultOpen is bool)
+        && (!('confirmBeforeLeavingSession' in value) || value.confirmBeforeLeavingSession is bool)
+        && (!('alertCategories' in value) || validAlertCategories(value.alertCategories));
     }
     function validDisplayName(value) {
       return value is string && value.size() > 0 && value.size() <= 120

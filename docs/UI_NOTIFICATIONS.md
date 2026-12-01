@@ -4,7 +4,7 @@ MINDGUIDE uses five notification patterns. Pick one based on **urgency**, **scop
 
 | Situation | Component | Location |
 | :--- | :--- | :--- |
-| A background or user-triggered action finished; a live notification arrived while `liveAlertPopups` is on | **Toast** (`sonner`) | `toast()` from `sonner`; `<Toaster>` is mounted once in `src/app/App.tsx` |
+| A background or user-triggered action finished; a live notification arrived while `liveAlertPopups` is on (and its category in `alertCategories` is enabled) | **Toast** (`sonner`) | `toast()` from `sonner`; `<Toaster>` is mounted once in `src/app/App.tsx` |
 | Feedback tied to one form, panel or solver step (validation, failed request in that panel) | **Inline Alert** | `src/app/components/ui/alert.tsx` |
 | App- or session-wide condition that persists (offline, degraded notification listener, sign-out error) | **Banner** | `src/app/components/ui/banner.tsx` (`OfflineBanner` and `NotificationErrorBanner` are mounted in `src/app/routes.tsx`) |
 | Irreversible/destructive action or mandatory decision | **Confirm Dialog** | `src/app/components/ui/confirm-dialog.tsx` |

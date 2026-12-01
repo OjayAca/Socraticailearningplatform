@@ -5,6 +5,19 @@ import { SecureSession } from "@/app/components/SecureSession";
 
 const mocks = vi.hoisted(() => ({
   firebaseUser: { uid: "student-1" },
+  userProfile: {
+    uid: "student-1",
+    preferences: {
+      mathKeyboardDefaultOpen: false,
+      confirmBeforeLeavingSession: true,
+    },
+  } as {
+    uid: string;
+    preferences?: {
+      mathKeyboardDefaultOpen?: boolean;
+      confirmBeforeLeavingSession?: boolean;
+    };
+  },
   getDoc: vi.fn(),
   finalizeScorecard: vi.fn(),
   submitLearningSession: vi.fn(),
@@ -39,6 +52,7 @@ vi.mock("@/lib/secure-api", () => ({
 vi.mock("@/stores/auth-store", () => ({
   useAuthStore: (selector: (state: Record<string, unknown>) => unknown) => selector({
     firebaseUser: mocks.firebaseUser,
+    userProfile: mocks.userProfile,
   }),
 }));
 
@@ -115,6 +129,13 @@ function renderSession(id = "new-session") {
 
 describe("SecureSession AI workflow v6 workflow", () => {
   beforeEach(() => {
+    mocks.userProfile = {
+      uid: "student-1",
+      preferences: {
+        mathKeyboardDefaultOpen: false,
+        confirmBeforeLeavingSession: true,
+      },
+    };
     mocks.getDoc.mockReset();
     mocks.finalizeScorecard.mockReset();
     mocks.submitLearningSession.mockReset();
@@ -308,6 +329,13 @@ describe("SecureSession AI workflow v6 workflow", () => {
   });
 
   it("closes to history without abandoning and disables unavailable hints", async () => {
+    mocks.userProfile = {
+      uid: "student-1",
+      preferences: {
+        mathKeyboardDefaultOpen: false,
+        confirmBeforeLeavingSession: false,
+      },
+    };
     mocks.getDoc.mockResolvedValue(sessionSnapshot("new-session", { allowedSupport: [] }));
     renderSession();
     await screen.findByLabelText("Message your tutor");
@@ -315,6 +343,38 @@ describe("SecureSession AI workflow v6 workflow", () => {
     fireEvent.click(screen.getByRole("link", { name: "Close session and return to history" }));
     expect(await screen.findByRole("heading", { name: "Learning history" })).toBeVisible();
     expect(mocks.abandonLearningSession).not.toHaveBeenCalled();
+  });
+
+  it("confirms before leaving an active reasoning stage when confirmBeforeLeavingSession is enabled", async () => {
+    mocks.getDoc.mockResolvedValue(sessionSnapshot("new-session"));
+    renderSession();
+    await screen.findByLabelText("Message your tutor");
+
+    fireEvent.click(screen.getByRole("link", { name: "Close session and return to history" }));
+    expect(await screen.findByRole("heading", { name: "Leave active session?" })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stay in session" }));
+    expect(screen.queryByRole("heading", { name: "Leave active session?" })).toBeNull();
+    expect(screen.getByLabelText("Message your tutor")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("link", { name: "Close session and return to history" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Leave session" }));
+    expect(await screen.findByRole("heading", { name: "Learning history" })).toBeVisible();
+  });
+
+  it("opens the math equation toolbar automatically when mathKeyboardDefaultOpen is enabled", async () => {
+    mocks.userProfile = {
+      uid: "student-1",
+      preferences: {
+        mathKeyboardDefaultOpen: true,
+        confirmBeforeLeavingSession: true,
+      },
+    };
+    mocks.getDoc.mockResolvedValue(sessionSnapshot("new-session"));
+    renderSession();
+    await screen.findByLabelText("Message your tutor");
+    expect(screen.getByLabelText("Mathematical expression editor")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Hide equation" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("shows actual mastery progress in the compact Gemini-style header without rigid stage boxes or phase badges", async () => {

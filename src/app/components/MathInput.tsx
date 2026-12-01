@@ -36,6 +36,7 @@ export interface MathInputProps {
   value: MathResponse;
   onChange: (value: MathResponse) => void;
   notationOnly?: boolean;
+  defaultOpen?: boolean;
   maxLength?: number;
   disabled?: boolean;
   label?: string;
@@ -71,6 +72,7 @@ export function MathInput({
   value,
   onChange,
   notationOnly = false,
+  defaultOpen = false,
   maxLength = 4000,
   disabled = false,
   label = "Your reasoning",
@@ -83,7 +85,14 @@ export function MathInput({
   const explanationId = useId();
   const notationPanelId = useId();
   const syntaxErrorId = useId();
-  const [isNotationOpen, setIsNotationOpen] = useState(false);
+  const hasUserToggledRef = useRef(false);
+  const [isNotationOpen, setIsNotationOpen] = useState(defaultOpen);
+
+  useEffect(() => {
+    if (!hasUserToggledRef.current) {
+      setIsNotationOpen(defaultOpen);
+    }
+  }, [defaultOpen]);
 
   const hasNotationValue = Boolean(value.latex?.trim());
   const hasMathPlaceholder = value.plainText.includes("[math]");
@@ -160,7 +169,10 @@ export function MathInput({
               type="button"
               aria-expanded={isNotationExpanded}
               aria-controls={notationPanelId}
-              onClick={() => setIsNotationOpen((prev) => !prev)}
+              onClick={() => {
+                hasUserToggledRef.current = true;
+                setIsNotationOpen((prev) => !prev);
+              }}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
             >
               {isNotationExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}

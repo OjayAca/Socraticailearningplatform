@@ -10,11 +10,13 @@
 
 import { useEffect } from "react";
 import { RouterProvider } from "react-router";
+import { MotionConfig } from "motion/react";
 import { router } from "./routes";
 import { isAdminRole, useAuthStore } from "@/stores/auth-store";
 import {
   getNotificationActionUrl,
   getNotificationText,
+  shouldShowLiveAlertPopup,
   useNotificationStore,
 } from "@/stores/notification-store";
 import { Toaster } from "./components/ui/sonner";
@@ -33,6 +35,20 @@ export default function App() {
     (state) => state.listenToNotifications
   );
   const stopListening = useNotificationStore((state) => state.stopListening);
+  const reducedMotion = Boolean(userProfile?.preferences?.reducedMotion);
+  const mathTextSize =
+    userProfile?.preferences?.mathTextSize === "large" ? "large" : "normal";
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!userProfile) {
+      root.classList.remove("reduce-motion");
+      root.dataset.mathSize = "normal";
+      return;
+    }
+    root.classList.toggle("reduce-motion", reducedMotion);
+    root.dataset.mathSize = mathTextSize;
+  }, [userProfile, reducedMotion, mathTextSize]);
 
   useEffect(() => {
     const unsubscribe = initialize();
@@ -52,8 +68,12 @@ export default function App() {
       onNotification: (notification) => {
         const notificationState = useNotificationStore.getState();
         if (
-          !notificationState.liveAlertPopups ||
-          notificationState.isPreferenceLoading
+          notificationState.isPreferenceLoading ||
+          !shouldShowLiveAlertPopup(
+            notification,
+            notificationState.liveAlertPopups,
+            notificationState.alertCategories
+          )
         ) {
           return;
         }
@@ -85,9 +105,9 @@ export default function App() {
   ]);
 
   return (
-    <>
+    <MotionConfig reducedMotion={reducedMotion ? "always" : "user"}>
       <RouterProvider router={router} />
       <Toaster richColors closeButton position="top-right" />
-    </>
+    </MotionConfig>
   );
 }

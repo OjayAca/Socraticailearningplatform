@@ -18,7 +18,10 @@ vi.mock("firebase/firestore", async original => ({
   updateDoc: mocks.updateDoc, setDoc: mocks.setDoc,
 }));
 
-import { useNotificationStore as notifications } from "@/stores/notification-store";
+import {
+  shouldShowLiveAlertPopup,
+  useNotificationStore as notifications,
+} from "@/stores/notification-store";
 import { useAuthStore as auth } from "@/stores/auth-store";
 
 function deferred() {
@@ -148,5 +151,101 @@ describe("optimistic updates", () => {
     await request;
     expect(auth.getState().userProfile?.displayName).toBe("New name");
     expect(auth.getState().isNameSaving).toBe(false);
+  });
+
+  it("updates alert category preferences optimistically and rolls back on failure", async () => {
+    const write = deferred();
+    mocks.updateDoc.mockReturnValue(write.promise);
+    notifications.setState({
+      listenerUserId: "student-1",
+      liveAlertPopups: true,
+      alertCategories: {
+        scorecardReady: true,
+        sessionReviews: true,
+        achievements: true,
+      },
+    });
+
+    const request = notifications.getState().setAlertCategory("student-1", "scorecardReady", false);
+    expect(notifications.getState().alertCategories.scorecardReady).toBe(false);
+    expect(notifications.getState().isPreferenceSaving).toBe(true);
+
+    const rejected = expect(request).rejects.toThrow("could not");
+    write.reject(new Error("offline"));
+    await rejected;
+
+    expect(notifications.getState().alertCategories.scorecardReady).toBe(true);
+    expect(notifications.getState().isPreferenceSaving).toBe(false);
+    expect(notifications.getState().preferenceError).toContain("could not");
+  });
+
+  it("filters live alert popups by notification category", () => {
+    const categories = {
+      scorecardReady: false,
+      sessionReviews: true,
+      achievements: false,
+    };
+
+    expect(
+      shouldShowLiveAlertPopup({ id: "1", eventType: "scorecard_ready" } as never, true, categories),
+    ).toBe(false);
+    expect(
+      shouldShowLiveAlertPopup({ id: "2", eventType: "session_reviewed" } as never, true, categories),
+    ).toBe(true);
+    expect(
+      shouldShowLiveAlertPopup({ id: "3", eventType: "session_returned" } as never, true, categories),
+    ).toBe(true);
+    expect(
+      shouldShowLiveAlertPopup({ id: "4", eventType: "achievement_awarded" } as never, true, categories),
+    ).toBe(false);
+    expect(
+      shouldShowLiveAlertPopup({ id: "5", eventType: "announcement" } as never, true, categories),
+    ).toBe(true);
+    expect(
+      shouldShowLiveAlertPopup({ id: "6", eventType: "session_reviewed" } as never, false, categories),
+    ).toBe(false);
+  });
+
+  it("updates workspace and appearance preferences optimistically and rolls back on failure", async () => {
+    const write = deferred();
+    mocks.setDoc.mockReturnValue(write.promise);
+    auth.setState({
+      firebaseUser: mocks.user as never,
+      userProfile: {
+        uid: "student-1",
+        displayName: "Old name",
+        role: "student",
+        preferences: {
+          liveAlertPopups: true,
+          alertCategories: {
+            scorecardReady: true,
+            sessionReviews: true,
+            achievements: true,
+          },
+          reducedMotion: false,
+          mathTextSize: "normal",
+          mathKeyboardDefaultOpen: false,
+          confirmBeforeLeavingSession: true,
+        },
+      } as never,
+      isPreferencesSaving: false,
+      error: null,
+    });
+
+    const request = auth.getState().updateUserPreferences({
+      reducedMotion: true,
+      mathTextSize: "large",
+    });
+    expect(auth.getState().userProfile?.preferences.reducedMotion).toBe(true);
+    expect(auth.getState().userProfile?.preferences.mathTextSize).toBe("large");
+    expect(auth.getState().isPreferencesSaving).toBe(true);
+
+    const rejected = expect(request).rejects.toThrow("offline");
+    write.reject(new Error("offline"));
+    await rejected;
+
+    expect(auth.getState().userProfile?.preferences.reducedMotion).toBe(false);
+    expect(auth.getState().userProfile?.preferences.mathTextSize).toBe("normal");
+    expect(auth.getState().isPreferencesSaving).toBe(false);
   });
 });

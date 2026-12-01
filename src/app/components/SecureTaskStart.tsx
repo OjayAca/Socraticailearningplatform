@@ -61,6 +61,7 @@ async function loadTaskSetup(userId: string) {
 export function SecureTaskStart() {
   const navigate = useNavigate();
   const { firebaseUser, userProfile } = useAuthStore();
+  const mathKeyboardDefaultOpen = userProfile?.preferences?.mathKeyboardDefaultOpen ?? false;
   const cached = peekView<Awaited<ReturnType<typeof loadTaskSetup>>>(
     `task-setup:${firebaseUser?.uid}`,
   );
@@ -619,6 +620,7 @@ export function SecureTaskStart() {
               <>
                 <MathInput
                   label="Mathematical problem"
+                  defaultOpen={mathKeyboardDefaultOpen}
                   maxLength={2000}
                   disabled={loading}
                   value={{ plainText: question, latex: questionLatex }}

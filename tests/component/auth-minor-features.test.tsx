@@ -133,6 +133,49 @@ describe("authentication supporting flows", () => {
     expect(screen.getByLabelText("Remember me")).toBeChecked();
   });
 
+  it("greets first-time and newly registered visitors without 'Welcome Back'", () => {
+    renderAt(<Login />, "/login");
+
+    expect(screen.getByRole("heading", { name: "Welcome to MINDGUIDE" })).toBeVisible();
+    expect(screen.getByText("Log in to start your learning journey.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /welcome back/i })).toBeNull();
+  });
+
+  it("greets returning visitors with 'Welcome Back' after a prior successful sign-in", async () => {
+    mocks.signIn.mockResolvedValue({ role: "student" });
+    const firstView = renderAt(<Login />, "/login");
+
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "student@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret123" } });
+    fireEvent.click(screen.getByRole("button", { name: /^log in$/i }));
+
+    await waitFor(() => expect(localStorage.getItem("mindguide.hasSignedIn")).toBe("true"));
+    firstView.unmount();
+
+    renderAt(<Login />, "/login");
+    expect(screen.getByRole("heading", { name: "Welcome Back" })).toBeVisible();
+    expect(screen.getByText("Log in to continue your learning journey.")).toBeVisible();
+  });
+
+  it("does not mark a prior sign-in when login fails", async () => {
+    mocks.signIn.mockRejectedValue(new Error("Invalid credentials"));
+    renderAt(<Login />, "/login");
+
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "student@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong-pass" } });
+    fireEvent.click(screen.getByRole("button", { name: /^log in$/i }));
+
+    await waitFor(() => expect(mocks.signIn).toHaveBeenCalled());
+    expect(localStorage.getItem("mindguide.hasSignedIn")).toBeNull();
+  });
+
+  it("shows a Reset Password heading in password recovery mode", () => {
+    renderAt(<Login />, "/login");
+
+    fireEvent.click(screen.getByRole("button", { name: /forgot password/i }));
+    expect(screen.getByRole("heading", { name: "Reset Password" })).toBeVisible();
+  });
+
   it("sends a privacy-preserving password recovery response", async () => {
     mocks.resetPassword.mockResolvedValue(undefined);
     renderAt(<Login />, "/login");

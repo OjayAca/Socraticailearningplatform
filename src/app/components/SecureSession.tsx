@@ -7,9 +7,16 @@ import {
 import { Tooltip } from "./ui/tooltip";
 import { closedSessionMessage } from "@/lib/learning/session-message";
 import { FormattedMathText, ProblemStatementText } from "./MathText";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs } from "firebase/firestore";
-import { Link, Navigate, useParams } from "react-router";
+import {
+  Link,
+  Navigate,
+  UNSAFE_DataRouterContext,
+  useBlocker,
+  useNavigate,
+  useParams,
+} from "react-router";
 import {
   AlertCircle,
   ArrowRight,
@@ -54,6 +61,7 @@ import { ScorecardDetails } from "./ScorecardDetails";
 import { TutorMessageBubble } from "./TutorMessageBubble";
 import { SessionViewport } from "./SessionViewport";
 import { Alert } from "./ui/alert";
+import { ConfirmDialog } from "./ui/confirm-dialog";
 
 const EMPTY_RESPONSE: MathResponse = { plainText: "", latex: "" };
 
@@ -69,9 +77,60 @@ type BusyAction =
 type DraftSaveState = "idle" | "saving" | "saved_tab" | "error";
 type AccountSaveState = "idle" | "sending" | "saved_account" | "error";
 
+function LeaveSessionConfirmDialog({
+  open,
+  onOpenChange,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Leave active session?"
+      description="Your progress is saved and you can resume from Learning History at any time, or stay to continue this reasoning stage."
+      confirmLabel="Leave session"
+      cancelLabel="Stay in session"
+      onConfirm={onConfirm}
+    />
+  );
+}
+
+function SessionRouteBlocker({ shouldBlock }: { shouldBlock: boolean }) {
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      shouldBlock && currentLocation.pathname !== nextLocation.pathname,
+  );
+  return (
+    <LeaveSessionConfirmDialog
+      open={blocker.state === "blocked"}
+      onOpenChange={(open) => {
+        if (!open && blocker.state === "blocked") {
+          blocker.reset();
+        }
+      }}
+      onConfirm={() => {
+        if (blocker.state === "blocked") {
+          blocker.proceed();
+        }
+      }}
+    />
+  );
+}
+
 export function SecureSession() {
   const { sessionId } = useParams();
+  const navigate = useNavigate();
+  const isDataRouter = useContext(UNSAFE_DataRouterContext) !== null;
   const firebaseUser = useAuthStore((state) => state.firebaseUser);
+  const userProfile = useAuthStore((state) => state.userProfile);
+  const mathKeyboardDefaultOpen =
+    userProfile?.preferences?.mathKeyboardDefaultOpen ?? false;
+  const confirmBeforeLeavingSession =
+    userProfile?.preferences?.confirmBeforeLeavingSession ?? true;
   const [session, setSession] = useState<SessionProjection | null>(null);
   const [response, setResponse] = useState<MathResponse>(EMPTY_RESPONSE);
   const [prompt, setPrompt] = useState<string>("");
@@ -101,8 +160,34 @@ export function SecureSession() {
   const [failedPayload, setFailedPayload] = useState<MathResponse | null>(null);
   const [hasNewMessages, setHasNewMessages] = useState(false);
   const [pendingText, setPendingText] = useState<string | null>(null);
-  const [showEquation, setShowEquation] = useState(false);
+  const hasToggledEquationRef = useRef(false);
+  const [showEquation, setShowEquation] = useState(mathKeyboardDefaultOpen);
+  const [pendingExitPath, setPendingExitPath] = useState<string | null>(null);
   const [messages, setMessages] = useState<TutorMessage[]>([]);
+
+  useEffect(() => {
+    if (!hasToggledEquationRef.current) {
+      setShowEquation(mathKeyboardDefaultOpen);
+    }
+  }, [mathKeyboardDefaultOpen]);
+
+  const isActiveReasoningStage = Boolean(
+    session &&
+      session.status === "in_progress" &&
+      isReasoningPhase(session.currentPhase),
+  );
+  const shouldConfirmBeforeLeaving =
+    isActiveReasoningStage && confirmBeforeLeavingSession;
+
+  useEffect(() => {
+    if (!shouldConfirmBeforeLeaving) return;
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [shouldConfirmBeforeLeaving]);
 
   const handleCompactChange = useCallback((compact: boolean) => {
     if (compact) {
@@ -573,6 +658,21 @@ export function SecureSession() {
 
   return (
     <SessionViewport onCompactChange={handleCompactChange}>
+      {isDataRouter ? (
+        <SessionRouteBlocker shouldBlock={shouldConfirmBeforeLeaving} />
+      ) : (
+        <LeaveSessionConfirmDialog
+          open={shouldConfirmBeforeLeaving && pendingExitPath !== null}
+          onOpenChange={(open) => {
+            if (!open) setPendingExitPath(null);
+          }}
+          onConfirm={() => {
+            const target = pendingExitPath;
+            setPendingExitPath(null);
+            if (target) navigate(target);
+          }}
+        />
+      )}
       <header className="shrink-0 border-b border-slate-100 bg-white px-4 py-3 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2 sm:gap-3">
           <span
@@ -593,6 +693,12 @@ export function SecureSession() {
           <Tooltip label="Close session and return to history">
             <Link
               to="/student/history"
+              onClick={(event) => {
+                if (shouldConfirmBeforeLeaving && !isDataRouter) {
+                  event.preventDefault();
+                  setPendingExitPath("/student/history");
+                }
+              }}
               aria-label="Close session and return to history"
               className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl p-2 text-slate-500 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 dark:text-slate-400 dark:hover:bg-slate-800"
             >
@@ -920,7 +1026,10 @@ export function SecureSession() {
                   type="button"
                   aria-expanded={showEquation}
                   aria-controls="chat-equation"
-                  onClick={() => setShowEquation(!showEquation)}
+                  onClick={() => {
+                    hasToggledEquationRef.current = true;
+                    setShowEquation((prev) => !prev);
+                  }}
                   className="min-h-11 rounded-lg px-2.5 py-1 text-slate-500 transition hover:text-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 dark:text-slate-400 dark:hover:text-violet-200"
                 >
                   {showEquation

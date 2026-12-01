@@ -10,9 +10,71 @@ import type { AchievementId, NotificationEventType } from "@mindguide/contracts"
 /** Canonical roles accepted by schema-v4 application code. */
 export type UserRole = "student" | "admin";
 
-interface UserPreferences {
-  liveAlertPopups: boolean;
+/** Supported math and prose reading scale options. */
+export type MathTextSize = "normal" | "large";
+
+/** Per-category live notification popup toggles stored in `users/{uid}.preferences.alertCategories`. */
+export interface AlertCategoryPreferences {
+  scorecardReady: boolean;
+  sessionReviews: boolean;
+  achievements: boolean;
 }
+
+/** Default per-category live alert popup settings. */
+export const DEFAULT_ALERT_CATEGORIES: AlertCategoryPreferences = {
+  scorecardReady: true,
+  sessionReviews: true,
+  achievements: true,
+};
+
+/**
+ * Normalizes a persisted `alertCategories` preference map, defaulting missing
+ * or non-boolean fields to `true`.
+ *
+ * @param value - Raw value read from Firestore.
+ * @returns Normalized {@link AlertCategoryPreferences}.
+ */
+export function normalizeAlertCategoryPreferences(value: unknown): AlertCategoryPreferences {
+  if (!value || typeof value !== "object") {
+    return { ...DEFAULT_ALERT_CATEGORIES };
+  }
+  const candidate = value as Record<string, unknown>;
+  return {
+    scorecardReady:
+      typeof candidate.scorecardReady === "boolean"
+        ? candidate.scorecardReady
+        : DEFAULT_ALERT_CATEGORIES.scorecardReady,
+    sessionReviews:
+      typeof candidate.sessionReviews === "boolean"
+        ? candidate.sessionReviews
+        : DEFAULT_ALERT_CATEGORIES.sessionReviews,
+    achievements:
+      typeof candidate.achievements === "boolean"
+        ? candidate.achievements
+        : DEFAULT_ALERT_CATEGORIES.achievements,
+  };
+}
+
+/** Persisted user workspace, appearance, and notification preferences. */
+export interface UserPreferences {
+  liveAlertPopups: boolean;
+  alertCategories: AlertCategoryPreferences;
+  theme?: "light" | "dark" | "system";
+  reducedMotion: boolean;
+  mathTextSize: MathTextSize;
+  mathKeyboardDefaultOpen: boolean;
+  confirmBeforeLeavingSession: boolean;
+}
+
+/** Default user preferences applied when fields are unset in Firestore. */
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  liveAlertPopups: true,
+  alertCategories: { ...DEFAULT_ALERT_CATEGORIES },
+  reducedMotion: false,
+  mathTextSize: "normal",
+  mathKeyboardDefaultOpen: false,
+  confirmBeforeLeavingSession: true,
+};
 
 export type AvatarIconId =
   | "initials"

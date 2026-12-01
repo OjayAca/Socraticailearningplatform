@@ -17,9 +17,11 @@ const mocks = vi.hoisted(() => ({
   setTheme: vi.fn(),
   updateDisplayName: vi.fn(),
   updateProfileDetails: vi.fn(),
+  updateUserPreferences: vi.fn(),
   resetPassword: vi.fn(),
   clearError: vi.fn(),
   setLiveAlertPopups: vi.fn(),
+  setAlertCategory: vi.fn(),
   markAsRead: vi.fn(),
   markAllAsRead: vi.fn(),
   retryNotifications: vi.fn(),
@@ -474,20 +476,32 @@ describe("student settings", () => {
     mocks.resetPassword.mockReset();
     mocks.clearError.mockReset();
     mocks.setLiveAlertPopups.mockReset();
+    mocks.setAlertCategory.mockReset();
+    mocks.updateUserPreferences.mockReset();
     mocks.resetPassword.mockResolvedValue(undefined);
     mocks.setLiveAlertPopups.mockResolvedValue(undefined);
+    mocks.setAlertCategory.mockResolvedValue(undefined);
+    mocks.updateUserPreferences.mockResolvedValue(undefined);
     mocks.authState = {
       firebaseUser: { uid: "student-1" },
       userProfile: studentProfile(),
       resetPassword: mocks.resetPassword,
       clearError: mocks.clearError,
+      updateUserPreferences: mocks.updateUserPreferences,
+      isPreferencesSaving: false,
     };
     mocks.notificationState = {
       liveAlertPopups: true,
+      alertCategories: {
+        scorecardReady: true,
+        sessionReviews: true,
+        achievements: true,
+      },
       isPreferenceLoading: false,
       isPreferenceSaving: false,
       preferenceError: null,
       setLiveAlertPopups: mocks.setLiveAlertPopups,
+      setAlertCategory: mocks.setAlertCategory,
     };
   });
 
@@ -505,6 +519,63 @@ describe("student settings", () => {
     fireEvent.click(screen.getByRole("button", { name: /send reset email/i }));
     await waitFor(() => expect(mocks.resetPassword).toHaveBeenCalledWith("student@example.com"));
     expect(screen.getByRole("button", { name: /reset link sent/i })).toBeDisabled();
+  });
+
+  it("updates appearance and learning workspace preferences", async () => {
+    render(<SettingsContent />);
+
+    expect(screen.getByRole("button", { name: "Normal" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Large" }));
+    await waitFor(() =>
+      expect(mocks.updateUserPreferences).toHaveBeenCalledWith({ mathTextSize: "large" }),
+    );
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /enable reduced motion/i }));
+    await waitFor(() =>
+      expect(mocks.updateUserPreferences).toHaveBeenCalledWith({ reducedMotion: true }),
+    );
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /open math keyboard by default/i }));
+    await waitFor(() =>
+      expect(mocks.updateUserPreferences).toHaveBeenCalledWith({ mathKeyboardDefaultOpen: true }),
+    );
+
+    const leaveToggle = screen.getByRole("checkbox", { name: /confirm before leaving active session/i });
+    expect(leaveToggle).toBeChecked();
+    fireEvent.click(leaveToggle);
+    await waitFor(() =>
+      expect(mocks.updateUserPreferences).toHaveBeenCalledWith({ confirmBeforeLeavingSession: false }),
+    );
+  });
+
+  it("shows workspace preference save errors inline", async () => {
+    mocks.updateUserPreferences.mockRejectedValueOnce(new Error("Workspace preference write failed"));
+    render(<SettingsContent />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /enable reduced motion/i }));
+    expect(await screen.findByText("Workspace preference write failed")).toBeVisible();
+  });
+
+  it("renders alert category sub-toggles only when live alerts are enabled", async () => {
+    const view = render(<SettingsContent />);
+
+    const scorecardToggle = screen.getByRole("checkbox", { name: /live alerts for scorecard ready/i });
+    expect(scorecardToggle).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /live alerts for session reviews/i })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /live alerts for achievements/i })).toBeChecked();
+
+    fireEvent.click(scorecardToggle);
+    await waitFor(() =>
+      expect(mocks.setAlertCategory).toHaveBeenCalledWith("student-1", "scorecardReady", false),
+    );
+
+    view.unmount();
+    mocks.notificationState = {
+      ...mocks.notificationState,
+      liveAlertPopups: false,
+    };
+    render(<SettingsContent />);
+    expect(screen.queryByRole("checkbox", { name: /live alerts for scorecard ready/i })).toBeNull();
   });
 
   it("keeps preference failures visible and disables the switch while loading", () => {

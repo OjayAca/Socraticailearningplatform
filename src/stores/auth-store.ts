@@ -39,7 +39,17 @@ import { auth, db, firebaseSetupMessage, isFirebaseConfigured } from "@/lib/fire
 import { isValidProfilePhotoDataUrl } from "@/lib/media/profile-photo";
 import { bootstrapProfile, syncOwnEmailVerification } from "@/lib/secure-api";
 import { ACHIEVEMENT_IDS, type AchievementId } from "@mindguide/contracts";
-import type { AvatarColorId, AvatarIconId, UserAvatar, UserProfile, UserStats } from "@/types";
+import {
+  DEFAULT_USER_PREFERENCES,
+  normalizeAlertCategoryPreferences,
+  type AvatarColorId,
+  type AvatarIconId,
+  type MathTextSize,
+  type UserAvatar,
+  type UserPreferences,
+  type UserProfile,
+  type UserStats,
+} from "@/types";
 
 type CanonicalUserRole = "student" | "admin";
 
@@ -102,6 +112,14 @@ export interface ProfileDetailsUpdate {
   pinnedAchievements?: AchievementId[];
 }
 
+/** Allowed appearance and learning workspace preference updates persisted on `users/{uid}.preferences`. */
+export interface WorkspaceAppearancePreferencesUpdate {
+  reducedMotion?: boolean;
+  mathTextSize?: MathTextSize;
+  mathKeyboardDefaultOpen?: boolean;
+  confirmBeforeLeavingSession?: boolean;
+}
+
 // ─── Store Shape ─────────────────────────────────────────────
 
 interface AuthState {
@@ -113,6 +131,7 @@ interface AuthState {
   isLoading: boolean;
   isNameSaving: boolean;
   isProfileSaving: boolean;
+  isPreferencesSaving: boolean;
   /** Error message from the most recent auth operation. */
   error: string | null;
 
@@ -137,6 +156,8 @@ interface AuthState {
   updateDisplayName: (displayName: string) => Promise<void>;
   /** Updates optional profile personalization fields (bio, avatar, photo, pinned badges). */
   updateProfileDetails: (updates: ProfileDetailsUpdate) => Promise<void>;
+  /** Updates appearance and learning workspace preferences on the user profile. */
+  updateUserPreferences: (updates: WorkspaceAppearancePreferencesUpdate) => Promise<void>;
   /** Clears the current error message. */
   clearError: () => void;
 }
@@ -149,6 +170,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isLoading: true,
   isNameSaving: false,
   isProfileSaving: false,
+  isPreferencesSaving: false,
   error: null,
 
   initialize: () => {
@@ -419,6 +441,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         firebaseUser: null,
         userProfile: null,
         isLoading: false,
+        isPreferencesSaving: false,
         error: null,
       });
     } catch (err) {
@@ -606,6 +629,102 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  updateUserPreferences: async (updates: WorkspaceAppearancePreferencesUpdate) => {
+    const { firebaseUser, userProfile: previousProfile } = get();
+    if (get().isPreferencesSaving) {
+      throw new Error("Your preferences are already being saved.");
+    }
+    const sequence = authStateSequence;
+    if (!firebaseUser) {
+      const error = new Error("Your session has ended. Sign in again to save your preferences.");
+      set({ error: error.message, isLoading: false });
+      throw error;
+    }
+
+    const patch: Partial<UserPreferences> = {};
+    if (updates.reducedMotion !== undefined) {
+      if (typeof updates.reducedMotion !== "boolean") {
+        throw new Error("Reduced motion preference must be a boolean.");
+      }
+      patch.reducedMotion = updates.reducedMotion;
+    }
+    if (updates.mathTextSize !== undefined) {
+      if (updates.mathTextSize !== "normal" && updates.mathTextSize !== "large") {
+        throw new Error("Math and text size must be normal or large.");
+      }
+      patch.mathTextSize = updates.mathTextSize;
+    }
+    if (updates.mathKeyboardDefaultOpen !== undefined) {
+      if (typeof updates.mathKeyboardDefaultOpen !== "boolean") {
+        throw new Error("Math keyboard preference must be a boolean.");
+      }
+      patch.mathKeyboardDefaultOpen = updates.mathKeyboardDefaultOpen;
+    }
+    if (updates.confirmBeforeLeavingSession !== undefined) {
+      if (typeof updates.confirmBeforeLeavingSession !== "boolean") {
+        throw new Error("Session exit confirmation preference must be a boolean.");
+      }
+      patch.confirmBeforeLeavingSession = updates.confirmBeforeLeavingSession;
+    }
+
+    if (Object.keys(patch).length === 0) return;
+
+    const basePreferences = normalizeUserPreferences(previousProfile?.preferences);
+    const nextPreferences: UserPreferences = {
+      ...basePreferences,
+      ...patch,
+    };
+
+    set({
+      error: null,
+      isPreferencesSaving: true,
+      userProfile: previousProfile ? { ...previousProfile, preferences: nextPreferences } : null,
+    });
+
+    try {
+      const userRef = doc(requireDb(), "users", firebaseUser.uid);
+      await setDoc(
+        userRef,
+        {
+          preferences: patch,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      if (sequence !== authStateSequence || get().firebaseUser?.uid !== firebaseUser.uid) return;
+      set((state) => ({
+        userProfile: state.userProfile
+          ? {
+              ...state.userProfile,
+              preferences: {
+                ...normalizeUserPreferences(state.userProfile.preferences),
+                ...patch,
+              },
+            }
+          : null,
+        error: null,
+        isPreferencesSaving: false,
+      }));
+    } catch (err) {
+      const message = getFirebaseErrorMessage(err);
+      if (sequence === authStateSequence && get().firebaseUser?.uid === firebaseUser.uid) {
+        set((state) => ({
+          error: message,
+          isPreferencesSaving: false,
+          userProfile:
+            state.userProfile && previousProfile
+              ? {
+                  ...state.userProfile,
+                  preferences: previousProfile.preferences,
+                }
+              : state.userProfile,
+        }));
+      }
+      throw new Error(message);
+    }
+  },
+
   clearError: () => set({ error: null }),
 }));
 
@@ -784,12 +903,33 @@ function normalizeUserStats(stats: UserStats | undefined): UserStats {
 }
 
 function normalizeUserPreferences(preferences: unknown): UserProfile["preferences"] {
-  const stored = preferences as
-    | { liveAlertPopups?: unknown; liveAlertsEnabled?: unknown }
-    | undefined;
-  const value = stored?.liveAlertPopups ?? stored?.liveAlertsEnabled;
+  const stored = preferences as Record<string, unknown> | undefined;
+  const liveAlertValue = stored?.liveAlertPopups ?? stored?.liveAlertsEnabled;
+  const theme =
+    stored?.theme === "light" || stored?.theme === "dark" || stored?.theme === "system"
+      ? stored.theme
+      : undefined;
+
   return {
-    liveAlertPopups: typeof value === "boolean" ? value : true,
+    liveAlertPopups:
+      typeof liveAlertValue === "boolean"
+        ? liveAlertValue
+        : DEFAULT_USER_PREFERENCES.liveAlertPopups,
+    alertCategories: normalizeAlertCategoryPreferences(stored?.alertCategories),
+    ...(theme ? { theme } : {}),
+    reducedMotion:
+      typeof stored?.reducedMotion === "boolean"
+        ? stored.reducedMotion
+        : DEFAULT_USER_PREFERENCES.reducedMotion,
+    mathTextSize: stored?.mathTextSize === "large" ? "large" : "normal",
+    mathKeyboardDefaultOpen:
+      typeof stored?.mathKeyboardDefaultOpen === "boolean"
+        ? stored.mathKeyboardDefaultOpen
+        : DEFAULT_USER_PREFERENCES.mathKeyboardDefaultOpen,
+    confirmBeforeLeavingSession:
+      typeof stored?.confirmBeforeLeavingSession === "boolean"
+        ? stored.confirmBeforeLeavingSession
+        : DEFAULT_USER_PREFERENCES.confirmBeforeLeavingSession,
   };
 }
 

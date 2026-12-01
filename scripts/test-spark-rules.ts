@@ -80,6 +80,49 @@ scenario("owner cannot pin more than 3 achievements", "DENY", "users/rules-alice
 scenario("owner cannot pin duplicate achievements", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["first_step", "first_step"], updatedAt: time } } } });
 scenario("owner cannot pin unknown achievement id", "DENY", "users/rules-alice", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["fake_badge"], updatedAt: time } } } });
 scenario("other user cannot update pinnedAchievements", "DENY", "users/rules-bob", "update", studentProfileDoc, { request: { time, resource: { data: { ...studentProfileDoc, pinnedAchievements: ["first_step"], updatedAt: time } } } });
+
+// User preference rules (appearance, workspace, notification alert categories)
+scenario("owner can update valid workspace, appearance, and alert category preferences", "ALLOW", "users/rules-alice", "update", studentProfileDoc, {
+  request: {
+    time,
+    resource: {
+      data: {
+        ...studentProfileDoc,
+        preferences: {
+          liveAlertPopups: true,
+          reducedMotion: true,
+          mathTextSize: "large",
+          mathKeyboardDefaultOpen: true,
+          confirmBeforeLeavingSession: false,
+          alertCategories: {
+            scorecardReady: true,
+            sessionReviews: false,
+            achievements: true,
+          },
+        },
+        updatedAt: time,
+      },
+    },
+  },
+});
+scenario("owner cannot set invalid mathTextSize preference", "DENY", "users/rules-alice", "update", studentProfileDoc, {
+  request: { time, resource: { data: { ...studentProfileDoc, preferences: { mathTextSize: "huge" }, updatedAt: time } } },
+});
+scenario("owner cannot set unknown preferences key", "DENY", "users/rules-alice", "update", studentProfileDoc, {
+  request: { time, resource: { data: { ...studentProfileDoc, preferences: { unknownSetting: true }, updatedAt: time } } },
+});
+scenario("owner cannot set unknown or non-bool alertCategories key", "DENY", "users/rules-alice", "update", studentProfileDoc, {
+  request: {
+    time,
+    resource: {
+      data: {
+        ...studentProfileDoc,
+        preferences: { alertCategories: { scorecardReady: "yes", extra: true } },
+        updatedAt: time,
+      },
+    },
+  },
+});
 for (const [from, to, expected] of [["deactivated","active","ALLOW"],["suspended","active","ALLOW"],["active","deactivated","ALLOW"],["anonymized","active","DENY"],["deactivated","suspended","DENY"]] as const) {
   scenario(`account transition ${from} to ${to}`, expected, "users/student", "update", {role:"student",status:from}, {...adminOptions, request:{...adminOptions.request,time,resource:{data:{role:"student",status:to,updatedAt:time}}}});
 }

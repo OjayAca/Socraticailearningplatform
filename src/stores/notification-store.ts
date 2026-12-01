@@ -1,5 +1,10 @@
 import { create } from "zustand";
-import type { AppNotification } from "@/types";
+import {
+  DEFAULT_ALERT_CATEGORIES,
+  normalizeAlertCategoryPreferences,
+  type AlertCategoryPreferences,
+  type AppNotification,
+} from "@/types";
 import { hasAsciiControlCharacter } from "@/lib/learning/latex-security";
 import { db, firebaseSetupMessage } from "@/lib/firebase";
 import {
@@ -44,6 +49,7 @@ interface NotificationState {
   listenerUserId: string | null;
   unsubscribeSnapshot: (() => void) | null;
   liveAlertPopups: boolean;
+  alertCategories: AlertCategoryPreferences;
   isPreferenceLoading: boolean;
   isPreferenceSaving: boolean;
   preferenceError: string | null;
@@ -58,6 +64,12 @@ interface NotificationState {
   stopListening: () => void;
   /** Persists the user's live popup preference in their Firestore profile. */
   setLiveAlertPopups: (userId: string, enabled: boolean) => Promise<void>;
+  /** Persists a per-category live alert popup toggle in the user's Firestore profile. */
+  setAlertCategory: (
+    userId: string,
+    category: keyof AlertCategoryPreferences,
+    enabled: boolean
+  ) => Promise<void>;
   /** Marks a specific notification as read. */
   markAsRead: (notificationId: string) => Promise<void>;
   /** Marks all currently loaded notifications as read. */
@@ -78,6 +90,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   unsubscribeSnapshot: null,
   // Popups stay off until the signed-in user's persisted preference is loaded.
   liveAlertPopups: false,
+  alertCategories: { ...DEFAULT_ALERT_CATEGORIES },
   isPreferenceLoading: false,
   isPreferenceSaving: false,
   preferenceError: null,
@@ -97,16 +110,18 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       listenerUserId: userId,
       unsubscribeSnapshot: null,
       liveAlertPopups: false,
+      alertCategories: { ...DEFAULT_ALERT_CATEGORIES },
       isPreferenceLoading: true,
       isPreferenceSaving: false,
       preferenceError: null,
     });
 
     void loadLiveAlertPreference(userId)
-      .then((enabled) => {
+      .then(({ liveAlertPopups: enabled, alertCategories }) => {
         if (generation !== listenerGeneration) return;
         set({
           liveAlertPopups: enabled,
+          alertCategories,
           isPreferenceLoading: false,
           preferenceError: null,
         });
@@ -116,6 +131,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         set({
           // A failed preference read never silently enables popups.
           liveAlertPopups: false,
+          alertCategories: { ...DEFAULT_ALERT_CATEGORIES },
           isPreferenceLoading: false,
           preferenceError: getNotificationErrorMessage(
             error,
@@ -216,6 +232,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       listenerUserId: null,
       unsubscribeSnapshot: null,
       liveAlertPopups: false,
+      alertCategories: { ...DEFAULT_ALERT_CATEGORIES },
       isPreferenceLoading: false,
       isPreferenceSaving: false,
       preferenceError: null,
@@ -253,6 +270,55 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         "Your live alert preference could not be saved. Try again."
       );
       if (generation === listenerGeneration) set({ liveAlertPopups: previous, isPreferenceSaving: false, preferenceError: message });
+      throw new Error(message);
+    }
+  },
+
+  setAlertCategory: async (userId, category, enabled) => {
+    if (userId !== get().listenerUserId) {
+      const error = new Error(
+        "The signed-in account changed. Reload settings before saving this preference."
+      );
+      set({ preferenceError: error.message, isPreferenceSaving: false });
+      throw error;
+    }
+
+    if (get().isPreferenceSaving) return;
+    const generation = listenerGeneration;
+    const previous = get().alertCategories;
+    const nextCategories: AlertCategoryPreferences = {
+      ...previous,
+      [category]: enabled,
+    };
+    set({
+      alertCategories: nextCategories,
+      isPreferenceSaving: true,
+      preferenceError: null,
+    });
+    try {
+      await updateDoc(doc(requireDb(), "users", userId), {
+        "preferences.alertCategories": nextCategories,
+        updatedAt: serverTimestamp(),
+      });
+      if (generation === listenerGeneration && userId === get().listenerUserId) {
+        set({
+          alertCategories: nextCategories,
+          isPreferenceSaving: false,
+          preferenceError: null,
+        });
+      }
+    } catch (error) {
+      const message = getNotificationErrorMessage(
+        error,
+        "Your alert category preference could not be saved. Try again."
+      );
+      if (generation === listenerGeneration) {
+        set({
+          alertCategories: previous,
+          isPreferenceSaving: false,
+          preferenceError: message,
+        });
+      }
       throw new Error(message);
     }
   },
@@ -421,7 +487,43 @@ export function isSafeInternalRoute(value: unknown): value is string {
   );
 }
 
-async function loadLiveAlertPreference(userId: string): Promise<boolean> {
+/**
+ * Determines whether an incoming notification should trigger a live toast popup
+ * based on the user's master live alert switch and per-category preferences.
+ *
+ * @param notification - Incoming notification document.
+ * @param liveAlertPopups - Master live alert popup preference.
+ * @param alertCategories - Per-category alert popup preferences.
+ * @returns `true` if a live toast popup should be displayed.
+ */
+export function shouldShowLiveAlertPopup(
+  notification: AppNotification,
+  liveAlertPopups: boolean,
+  alertCategories: AlertCategoryPreferences
+): boolean {
+  if (!liveAlertPopups) return false;
+  const record = getNotificationRecord(notification);
+  const eventType = record.eventType ?? record.type;
+
+  switch (eventType) {
+    case "scorecard_ready":
+      return alertCategories.scorecardReady;
+    case "session_reviewed":
+    case "session_returned":
+    case "session_submitted":
+    case "follow_up_started":
+      return alertCategories.sessionReviews;
+    case "achievement_awarded":
+      return alertCategories.achievements;
+    default:
+      return true;
+  }
+}
+
+async function loadLiveAlertPreference(userId: string): Promise<{
+  liveAlertPopups: boolean;
+  alertCategories: AlertCategoryPreferences;
+}> {
   const snapshot = await getDoc(doc(requireDb(), "users", userId));
   if (!snapshot.exists()) {
     throw new Error("Your user profile no longer exists in Firestore.");
@@ -430,6 +532,7 @@ async function loadLiveAlertPreference(userId: string): Promise<boolean> {
   const data = snapshot.data() as {
     preferences?: {
       liveAlertPopups?: unknown;
+      alertCategories?: unknown;
       /** @deprecated Pre-v2 preference key. */
       liveAlertsEnabled?: unknown;
     };
@@ -442,7 +545,10 @@ async function loadLiveAlertPreference(userId: string): Promise<boolean> {
 
   // New and legacy profiles default to live popups enabled. Once the user
   // changes the switch, the explicit value is persisted in Firestore.
-  return typeof stored === "boolean" ? stored : true;
+  return {
+    liveAlertPopups: typeof stored === "boolean" ? stored : true,
+    alertCategories: normalizeAlertCategoryPreferences(data.preferences?.alertCategories),
+  };
 }
 
 function requireDb() {

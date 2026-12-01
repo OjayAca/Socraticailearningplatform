@@ -21,6 +21,7 @@ import { MindGuideLogo } from "../MindGuideLogo";
 import { Alert } from "../ui/alert";
 
 const REMEMBERED_EMAIL_STORAGE_KEY = "mindguide.rememberedEmail";
+const HAS_SIGNED_IN_STORAGE_KEY = "mindguide.hasSignedIn";
 const EMAIL_PATTERN = /^\S+@\S+\.\S+$/;
 
 function readRememberedEmail(): string {
@@ -28,6 +29,33 @@ function readRememberedEmail(): string {
     return localStorage.getItem(REMEMBERED_EMAIL_STORAGE_KEY)?.trim() ?? "";
   } catch {
     return "";
+  }
+}
+
+/**
+ * Reports whether this browser has previously completed a successful sign-in.
+ * Used to greet returning learners with "Welcome Back" while first-time and
+ * newly registered learners see a first-visit greeting instead.
+ *
+ * @returns `true` when a prior sign-in marker or remembered email is stored.
+ */
+function hasPriorSignIn(): boolean {
+  try {
+    return (
+      localStorage.getItem(HAS_SIGNED_IN_STORAGE_KEY) === "true" ||
+      readRememberedEmail().length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Records that this browser has completed a successful sign-in. */
+function markPriorSignIn(): void {
+  try {
+    localStorage.setItem(HAS_SIGNED_IN_STORAGE_KEY, "true");
+  } catch {
+    // Ignore storage write errors in restricted browsing modes.
   }
 }
 
@@ -61,6 +89,7 @@ export function Login() {
   const [rememberMe, setRememberMe] = useState(
     () => readRememberedEmail().length > 0
   );
+  const [isReturningUser] = useState(hasPriorSignIn);
   const [isResetMode, setIsResetMode] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
   const [isResetSending, setIsResetSending] = useState(false);
@@ -80,13 +109,25 @@ export function Login() {
       return;
     }
     void signInWithGoogle(token).then((profile) => {
-      if (profile) navigate(getDashboardPath(profile.role), { replace: true });
+      if (!profile) return;
+      markPriorSignIn();
+      navigate(getDashboardPath(profile.role), { replace: true });
     }).catch(() => { /* The store displays authentication errors. */ });
   }, [navigate, signInWithGoogle]);
 
   const resetSuccessMessage =
     "If an account exists for this email, a password reset link has been sent.";
   const isBusy = isLoading || isResetSending;
+
+  let heading = "Welcome to MINDGUIDE";
+  let subtitle = "Log in to start your learning journey.";
+  if (isResetMode) {
+    heading = "Reset Password";
+    subtitle = "Enter your email and we'll send a secure reset link.";
+  } else if (isReturningUser) {
+    heading = "Welcome Back";
+    subtitle = "Log in to continue your learning journey.";
+  }
 
   /**
    * Handles email/password login submission.
@@ -109,6 +150,7 @@ export function Login() {
     submitPendingRef.current = true;
     try {
       const profile = await signIn(trimmedEmail, password, rememberMe);
+      markPriorSignIn();
       try {
         if (rememberMe) {
           localStorage.setItem(REMEMBERED_EMAIL_STORAGE_KEY, trimmedEmail);
@@ -140,7 +182,10 @@ export function Login() {
     submitPendingRef.current = true;
     try {
       const profile = await signInWithGoogle();
-      if (profile) navigate(getDashboardPath(profile.role));
+      if (profile) {
+        markPriorSignIn();
+        navigate(getDashboardPath(profile.role));
+      }
     } catch {
       // Error is already set in the store
     } finally {
@@ -212,12 +257,8 @@ export function Login() {
 
         <div className="space-y-2 text-center">
           <MindGuideLogo className="mx-auto mb-4 h-24 w-28 rounded-2xl bg-white" />
-          <h2 className="text-2xl font-bold text-slate-900">Welcome Back</h2>
-          <p className="text-sm text-slate-500">
-            {isResetMode
-              ? "Enter your email and we'll send a secure reset link."
-              : "Log in to continue your learning journey."}
-          </p>
+          <h2 className="text-2xl font-bold text-slate-900">{heading}</h2>
+          <p className="text-sm text-slate-500">{subtitle}</p>
         </div>
 
         {/* Error Alert */}

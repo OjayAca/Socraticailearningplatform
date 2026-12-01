@@ -209,3 +209,32 @@
     line-height: 1.5;
   }
 }
+
+html.reduce-motion,
+html.reduce-motion * {
+  scroll-behavior: auto !important;
+}
+
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+html[data-math-size="large"] {
+  --font-size: 17.5px;
+}
+
+html[data-math-size="large"] .katex {
+  font-size: 1.28em;
+}
+
+html[data-math-size="large"] .katex-display {
+  font-size: 1.32em;
+}
+
+html[data-math-size="large"] math-field {
+  font-size: 1.3rem;
+}
