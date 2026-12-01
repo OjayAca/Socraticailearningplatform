@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { REASONING_PHASES, RESPONSE_OUTCOMES, RUBRIC_INDICATOR_LEVELS, SOLVER_STAGES } from "../../../packages/contracts/src/index";
+import { normalizeTutorVisual } from "./visual-spec";
 
 if (typeof window !== "undefined") {
   z.config({ jitless: true });
@@ -56,7 +57,13 @@ export function studentSession(data: Record<string, any>) {
     && !!data.scorecard && SOLVER_STAGES.every(key => data.stageProgress?.[key]?.status === "completed");
   return session.parse({...data, releasedSolution:released ? data.releasedSolution ?? null : null});
 }
-export const studentMessage = z.object({id:str, role:str, phase:str, text:str, createdAt:num, intent:str.optional()});
+const visual = z
+  .unknown()
+  .transform((value) => normalizeTutorVisual(value))
+  .catch(undefined)
+  .optional();
+
+export const studentMessage = z.object({id:str, role:str, phase:str, text:str, createdAt:num, intent:str.optional(), visual});
 const extras = z.object({
   evaluation, diagnosis:diagnosis.nullable(), learnerMessage:str, nextPrompt:str,
   ...support.shape, tutorMessage:studentMessage,
@@ -94,5 +101,6 @@ export const historyMessage = z.object({
   role: z.enum(["student", "assistant"]),
   phase: str.optional(),
   text: str,
+  visual,
 });
 export type HistoryMessage = z.infer<typeof historyMessage>;

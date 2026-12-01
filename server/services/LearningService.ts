@@ -12,7 +12,7 @@ import { SCORECARD_RUBRIC, buildNextPracticeRecommendation, buildSupportSummary,
 import { reserveTutorQuota } from "../tutor-quota";
 import { updateMisconceptionProfile, resolveAdaptivePolicy, type ManagedDifficultyPolicyRecord } from "../learning-policy";
 import { nextLearningProgress } from "../../src/lib/learning/session-state";
-import { AI_WORKFLOW_VERSION, PROMPT_VERSION, RUBRIC_VERSION, allowedSupport, checkMath, correctiveTurn, exposesAnswer, extractTurnQuestion, formatTurnMessage, initialGates, projection, recommendation, scoreSchema, stageQuestions, turnSchema, type DeterministicChecks, type Score, type Tutor, type TutorContext, type Turn } from "../gemini";
+import { AI_WORKFLOW_VERSION, PROMPT_VERSION, RUBRIC_VERSION, allowedSupport, checkMath, correctiveTurn, exposesAnswer, extractTurnQuestion, formatTurnMessage, initialGates, projection, recommendation, scoreSchema, stageQuestions, turnSchema, visualExposesAnswer, type DeterministicChecks, type Score, type Tutor, type TutorContext, type Turn } from "../gemini";
 import { selectAutoDetectedTopic, validateAndBuildIntakeReference, type IntakeResolutionSource } from "../problem-intake";
 import { asksForHint, hasExplicitVerification, isBareMethodSelection, responseOutcome, stageHint, validateJustificationBySubject } from "../tutor-dialogue";
 import { digest, ensure, ServiceError, type Env, type RecordDoc, type Store } from "../platform";
@@ -619,8 +619,15 @@ export class LearningService {
         if (name !== "finalizeScorecard") {
           const candidateTurn = turnSchema.parse(generated);
           if (exposesAnswer(candidateTurn, reference, input.response)) {
-            await this.db.commit(await this.reserveQuota());
-            generated = await this.tutor.generate({ ...context, avoidAnswerLeak: true });
+            if (
+              visualExposesAnswer(candidateTurn.visual, reference, input.response) &&
+              !exposesAnswer({ ...candidateTurn, visual: undefined }, reference, input.response)
+            ) {
+              generated = { ...candidateTurn, visual: undefined };
+            } else {
+              await this.db.commit(await this.reserveQuota());
+              generated = await this.tutor.generate({ ...context, avoidAnswerLeak: true });
+            }
           }
         }
       }
@@ -630,7 +637,12 @@ export class LearningService {
       if (generated && name !== "finalizeScorecard") {
         let turn = turnSchema.parse(generated);
         if (exposesAnswer(turn, reference, input.response)) {
-          if (explicitHelp) {
+          if (
+            visualExposesAnswer(turn.visual, reference, input.response) &&
+            !exposesAnswer({ ...turn, visual: undefined }, reference, input.response)
+          ) {
+            turn = { ...turn, visual: undefined };
+          } else if (explicitHelp) {
             turn = { ...hintFor(supportLevel!, previous?.missingCriterion, Boolean(s.recoveryMode)), accepted: false, intent: "help", confidence: "high", category: "none", evidence: [], leaksSolution: false };
           } else {
             ensure(false, "The tutor response needs revision before it can be shown. Your stage is unchanged; retry later.", 503);
@@ -876,7 +888,16 @@ export class LearningService {
           updates.supportSummary = buildSupportSummary(updates.supportHistory, updates.gateEvaluations, Boolean(updates.releasedSolution));
           Object.assign(extra,entry);
         }
-        const message = {id:`${input.requestId}_tutor`,role:"assistant",phase:s.currentPhase,text,createdAt:stamp(),model:aiCall ? this.env.GEMINI_MODEL : "built-in",promptVersion:PROMPT_VERSION};
+        const message = {
+          id: `${input.requestId}_tutor`,
+          role: "assistant",
+          phase: s.currentPhase,
+          text,
+          ...(turn.visual ? { visual: turn.visual } : {}),
+          createdAt: stamp(),
+          model: aiCall ? this.env.GEMINI_MODEL : "built-in",
+          promptVersion: PROMPT_VERSION,
+        };
         writes.push({doc:empty(`${session.path}/messages/${message.id}`),data:message});
         extra.tutorMessage = {...message,createdAt:message.createdAt.getTime()};
       }

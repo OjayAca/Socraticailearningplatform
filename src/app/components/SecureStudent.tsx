@@ -658,6 +658,7 @@ export function SecureStudentReview() {
                   key={message.id}
                   role={message.role}
                   text={message.text}
+                  visual={message.visual}
                   phaseLabel={message.phase ? displayPhaseLabel(message.phase) : undefined}
                 />
               ))}

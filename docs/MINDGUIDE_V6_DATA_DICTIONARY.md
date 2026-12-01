@@ -109,3 +109,18 @@ Academic enrollment fields (`academicProfile`, `academicProfileComplete`, `lastA
 | `photoDataUrl` | `string \| null` (optional) | Square-cropped compressed raster base64 data URL (`data:image/(webp\|jpeg\|png);base64,...`, $\le 100{,}000$ chars) or `null` when removed. |
 | `pinnedAchievements` | `AchievementId[]` (optional) | Up to 3 unique earned achievement identifiers showcased on the profile hero card. |
 | `preferences` | `UserPreferences` | Bounded appearance, workspace, and notification preferences: `liveAlertPopups` (`boolean`, default `true`), `alertCategories` (`{ scorecardReady, sessionReviews, achievements }`, each `boolean`, default `true`), `theme` (`"light" \| "dark" \| "system"`), `reducedMotion` (`boolean`, default `false`), `mathTextSize` (`"normal" \| "large"`, default `"normal"`), `mathKeyboardDefaultOpen` (`boolean`, default `false`), and `confirmBeforeLeavingSession` (`boolean`, default `true`). |
+
+---
+
+## 7. `sessions/{sessionId}/messages/{messageId}` Interactive Visual Attachment
+
+Assistant tutor messages may optionally include a sanitized `visual` (`TutorVisual`) payload validated by `normalizeTutorVisual` (`src/lib/learning/visual-spec.ts`) and inspected for answer leaks before persistence. Existing v6 messages without `visual` remain valid and render identically.
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `kind` | `TutorVisualKind` | `"venn_diagram" \| "probability_tree" \| "distribution_plot" \| "function_graph" \| "truth_table" \| "concept_map"`. |
+| `title` | `string` | Diagram title (`<= 140` chars, KaTeX-compatible). |
+| `caption` | `string` (optional) | Brief framing caption (`<= 280` chars). |
+| `interactiveHint` | `string` (optional) | Short interaction instruction (`<= 180` chars). |
+| `parts` | `TutorVisualPart[]` | `1..8` tappable parts (`id`, `label`, `explanation`, optional `formula`, optional `accent`). |
+| `venn \| tree \| distribution \| graph \| truthTable \| conceptMap` | Typed payload | Only the sub-object matching `kind` is persisted. |

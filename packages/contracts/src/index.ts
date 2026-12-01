@@ -473,6 +473,214 @@ export interface EvaluatePhaseResponseResponse {
 }
 
 export type TutorIntent = "answer" | "question" | "help";
+
+export const TUTOR_VISUAL_KINDS = [
+  "venn_diagram",
+  "probability_tree",
+  "distribution_plot",
+  "function_graph",
+  "truth_table",
+  "concept_map",
+] as const;
+
+export type TutorVisualKind = (typeof TUTOR_VISUAL_KINDS)[number];
+export type TutorVisualAccent = "violet" | "indigo" | "emerald" | "amber" | "sky" | "rose";
+
+export interface TutorVisualPart {
+  id: string;
+  label: string;
+  explanation: string;
+  formula?: string;
+  accent?: TutorVisualAccent;
+}
+
+export type VennSetId = "A" | "B" | "C";
+export type VennRegionId =
+  | "onlyA"
+  | "onlyB"
+  | "both"
+  | "onlyC"
+  | "abOnly"
+  | "acOnly"
+  | "bcOnly"
+  | "allThree"
+  | "outside";
+
+export interface VennDiagramSet {
+  id: VennSetId;
+  label: string;
+}
+
+export interface VennDiagramRegion {
+  id: VennRegionId;
+  label?: string;
+  partId?: string;
+  highlighted?: boolean;
+}
+
+export interface VennDiagramData {
+  sets: VennDiagramSet[];
+  regions: VennDiagramRegion[];
+  showSetOperations?: boolean;
+}
+
+export interface ProbabilityTreeNode {
+  id: string;
+  parentId: string | null;
+  label: string;
+  branchLabel?: string;
+  nodeType?: "chance" | "decision" | "outcome";
+  partId?: string;
+}
+
+export interface ProbabilityTreeData {
+  rootLabel: string;
+  nodes: ProbabilityTreeNode[];
+}
+
+export interface DistributionInterval {
+  from: number;
+  to: number;
+  label?: string;
+  partId?: string;
+  accent?: TutorVisualAccent;
+}
+
+export interface DistributionBar {
+  x: string;
+  value: number;
+  highlighted?: boolean;
+  partId?: string;
+}
+
+export interface DistributionMarker {
+  value: number;
+  label: string;
+  partId?: string;
+  accent?: TutorVisualAccent;
+}
+
+export interface DistributionPlotData {
+  variant: "normal" | "discrete_bars" | "number_line";
+  xLabel?: string;
+  yLabel?: string;
+  mean?: number;
+  stdDev?: number;
+  shadedIntervals?: DistributionInterval[];
+  bars?: DistributionBar[];
+  markers?: DistributionMarker[];
+  min?: number;
+  max?: number;
+}
+
+export interface FunctionGraphPoint {
+  x: number;
+  y: number;
+}
+
+export interface FunctionGraphSeries {
+  id: string;
+  label: string;
+  points: FunctionGraphPoint[];
+  dashed?: boolean;
+  accent?: TutorVisualAccent;
+}
+
+export interface FunctionGraphVerticalLine {
+  x: number;
+  label: string;
+  dashed?: boolean;
+  partId?: string;
+}
+
+export interface FunctionGraphHorizontalLine {
+  y: number;
+  label: string;
+  dashed?: boolean;
+  partId?: string;
+}
+
+export interface FunctionGraphHighlight {
+  x: number;
+  y: number;
+  label: string;
+  hollow?: boolean;
+  partId?: string;
+}
+
+export interface FunctionGraphData {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  xLabel?: string;
+  yLabel?: string;
+  series: FunctionGraphSeries[];
+  verticalLines?: FunctionGraphVerticalLine[];
+  horizontalLines?: FunctionGraphHorizontalLine[];
+  highlights?: FunctionGraphHighlight[];
+  interactiveScrubber?: boolean;
+}
+
+export interface TruthTableColumn {
+  id: string;
+  label: string;
+  isTarget?: boolean;
+  partId?: string;
+}
+
+export interface TruthTableRow {
+  id: string;
+  cells: string[];
+  partId?: string;
+  highlighted?: boolean;
+}
+
+export interface TruthTableData {
+  columns: TruthTableColumn[];
+  rows: TruthTableRow[];
+  revealStepByStep?: boolean;
+}
+
+export interface ConceptMapNode {
+  id: string;
+  label: string;
+  group?: "left" | "right" | "center";
+  partId?: string;
+  accent?: TutorVisualAccent;
+}
+
+export interface ConceptMapEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+  directed?: boolean;
+  partId?: string;
+}
+
+export interface ConceptMapData {
+  layout?: "flow" | "bipartite" | "radial";
+  leftGroupLabel?: string;
+  rightGroupLabel?: string;
+  nodes: ConceptMapNode[];
+  edges: ConceptMapEdge[];
+}
+
+export interface TutorVisual {
+  kind: TutorVisualKind;
+  title: string;
+  caption?: string;
+  interactiveHint?: string;
+  parts: TutorVisualPart[];
+  venn?: VennDiagramData;
+  tree?: ProbabilityTreeData;
+  distribution?: DistributionPlotData;
+  graph?: FunctionGraphData;
+  truthTable?: TruthTableData;
+  conceptMap?: ConceptMapData;
+}
+
 export interface TutorMessage {
   id: string;
   role: "student" | "assistant";
@@ -482,6 +690,7 @@ export interface TutorMessage {
   intent?: TutorIntent;
   model?: string;
   promptVersion?: string;
+  visual?: TutorVisual;
 }
 
 export interface RequestSupportRequest extends MutationRequest {

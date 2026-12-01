@@ -16,7 +16,14 @@ import {
   type ProblemAnalysisInput,
   type ProblemAnalysisResult,
   type SolverStage,
+  type TutorVisual,
 } from "../packages/contracts/src/index";
+import {
+  extractVisualText,
+  normalizeTutorVisual,
+  summarizeVisualForContext,
+  tutorVisualSchema,
+} from "../src/lib/learning/visual-spec";
 import { ensure, ServiceError, type Env } from "./platform";
 import {
   PROBLEM_INTAKE_SYSTEM_PROMPT,
@@ -50,6 +57,7 @@ const baseTurnFields = {
   missingCriterion: z.enum(REASONING_PHASES).optional(),
   outcome: z.enum(RESPONSE_OUTCOMES).optional(),
   questionStage: z.enum(SOLVER_STAGES).optional(),
+  visual: tutorVisualSchema.optional(),
 };
 
 export const turnSchema = z.object(baseTurnFields).refine(
@@ -112,12 +120,49 @@ export const scoreSchema = z.object({
   feedback: text,
   solution: z.object({ method: text, justification: text, steps: z.array(text).min(1).max(20), answer: text, verification: text, interpretation: text })
 });
+function compactVisualJsonSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(compactVisualJsonSchema);
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "minLength" || key === "maxLength" || key === "minItems" || key === "maxItems") {
+      continue;
+    }
+    if (key === "anyOf" && Array.isArray(value)) {
+      const stringBranch = value.find(
+        (branch): branch is Record<string, unknown> =>
+          Boolean(branch) && typeof branch === "object" && (branch as Record<string, unknown>).type === "string",
+      );
+      if (stringBranch) {
+        Object.assign(out, compactVisualJsonSchema(stringBranch) as Record<string, unknown>);
+        continue;
+      }
+    }
+    out[key] = compactVisualJsonSchema(value);
+  }
+  return out;
+}
+
 const providerSchema = (schema: z.ZodType<unknown>) => {
   const { $schema: _schema, ...jsonSchema } = z.toJSONSchema(schema);
   return jsonSchema;
 };
 // Build schemas once per server process.
-const turnJsonSchema = providerSchema(geminiTurnSchema);
+const rawTurnJsonSchema = providerSchema(geminiTurnSchema) as {
+  properties?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+export const turnJsonSchema = {
+  ...rawTurnJsonSchema,
+  properties: rawTurnJsonSchema.properties
+    ? {
+        ...rawTurnJsonSchema.properties,
+        ...(rawTurnJsonSchema.properties.visual
+          ? { visual: compactVisualJsonSchema(rawTurnJsonSchema.properties.visual) }
+          : {}),
+      }
+    : undefined,
+};
 const scoreJsonSchema = providerSchema(scoreSchema);
 export type Turn = z.infer<typeof turnSchema>;
 export type Score = z.infer<typeof scoreSchema>;
@@ -224,6 +269,7 @@ export function correctiveTurn(turn: Turn, phase: Parameters<typeof solverStageF
   return {
     ...turn,
     message: undefined,
+    visual: undefined,
     accepted: false,
     category,
     leaksSolution: false,
@@ -249,12 +295,14 @@ How to guide:
 - Assess errors accurately using observable evidence: wrong_formula, invalid_logic, misinterpreted_variable, computational_error, incorrect_interpretation, procedural_error, skipped_reasoning, weak_justification, theorem_condition_violation, or unrecognized_alternative (when unfamiliar but potentially valid). Include incorrectStep quoting only the learner's text, second-person neutral explanation (never third-person 'the student'), and recommendedAction.
 - Never combine accepted=true with a misconception category or low/medium confidence.
 - Stay within the selected subject, topic, curriculumScope, and supplied reference.
+- Visuals & interactive diagrams (optional visual field): Omit visual on routine or simple arithmetic turns. Attach visual ONLY when an explorable diagram genuinely clarifies structure (venn_diagram for sets/events, probability_tree for conditional/Bayes/counting/decisions, distribution_plot for normal/discrete/number-line spread, function_graph for curves/limits/asymptotes/extrema/vertical-line test, truth_table for propositional logic, concept_map for relations/mappings/workflows) OR whenever the learner explicitly asks for a diagram/graph/visual. Every visual MUST include 2–6 tappable parts with concise, answer-free explanations (use symbolic labels or "?" for unworked values—never reveal the unworked final answer or solution steps inside labels, nodes, bars, or table cells) and avoid repeating a diagram already noted in recent visualSummary.
 - For scoring only: assess the FULL saved learner conversation and assessedResponses by classifying each criterion's observable rubric indicators (full, partial, or none); the backend computes numeric scores deterministically. Gate acceptance alone does not imply full on all indicators. Cite exact message IDs from requiredEvidenceOptions[criterion]. Supply the complete worked solution only in score mode.
 Return only the requested JSON schema.`;
 
 const OPENING_GUIDANCE = `Opening a new Guided Learning session:
 - NEVER use canned openers like "What is the goal of this problem, and what given information do we have?" or "In your own words, what do you need to find...".
 - In message, warmly welcome the learner into THIS exact problem in 1-2 sentences (framing what concept or relationship we're exploring together). For multi-step problems, you may add a brief 2-3 bullet game plan without spoiling formulas, intermediate values, or the answer.
+- If a visual structure (such as a Venn diagram, tree, curve, or mapping) immediately helps orient the learner without spoiling any answer, you may attach an answer-free visual with tappable parts.
 - End with ONE natural, low-friction guiding question tailored to this specific problem to start the dialogue.
 - Set accepted=false, intent="question", category="none", confidence="high", evidence=[], demonstratedStages=[].`;
 
@@ -263,12 +311,13 @@ const HINT_GUIDANCE = `Responding to a hint or help request (intent="help"):
   * targeted_hint / socratic_prompt: give a warm, focused conceptual nudge or break the current step into a smaller, approachable question.
   * stronger_hint: teach the underlying concept or rule directly (explain WHY it works in plain English, and optionally show a tiny parallel mini-example with DIFFERENT numbers), then ask them to try applying it to their problem.
   * partial_step: give a concrete partial setup or structured blank for the next step so they can finish it and build momentum.
+- When helpful (or if the learner asks to visualize), attach an answer-free visual with tappable parts illustrating the concept or structure.
 - Never reveal the final answer or complete worked steps for THIS problem.
 - Set accepted=false, intent="help", category="none", confidence="high", evidence=[], demonstratedStages=[].`;
 
 const ANSWER_GUIDANCE = `Evaluating and continuing the Guided Learning dialogue:
 - Determine the learner's real intent:
-  * If they are asking a genuine conceptual or clarifying question (e.g. "why do we square deviations?" or "what does disjoint mean?"), set intent="question", accepted=false, category="none", confidence="high", evidence=[]. In message, directly and warmly teach the underlying concept (with intuition or a mini-example with DIFFERENT numbers) and end with a gentle question bridging back to the problem.
+  * If they are asking a genuine conceptual/clarifying question OR explicitly asking for a diagram, graph, or visualization (e.g. "why do we square deviations?", "what does disjoint mean?", or "can you show me a diagram?"), set intent="question", accepted=false, category="none", confidence="high", evidence=[]. In message, directly and warmly teach the underlying concept (attaching a relevant answer-free visual when visualizing helps or was requested) and end with a gentle question bridging back to the problem.
   * If they submitted reasoning, setup, method, computation, verification, or interpretation, set intent="answer" and evaluate against remainingMasteryDimensions (combining prior stageEvidence with this reply).
 - Use deterministicChecks as ground truth when present:
   * If arithmeticError or mathResult="incorrect": gently point out where the numbers/calculation diverge without giving the final answer, explain the rule if helpful, and ask them to recheck that step (accepted=false, outcome="incorrect", category="computational_error").
@@ -381,7 +430,13 @@ export function educationalContext(context: TutorContext) {
     // Scoring keeps learner text once, in learnerEvidence. Assessment records link
     // to it by messageId; duplicating text and gate summaries exhausted the budget
     // after an ordinary corrected attempt. Preserve tutor context separately.
-    conversation: messages.slice(-12).filter(m => !isScore || m.role !== "student").map(m => ({ id: m.id, role: m.role, phase: m.phase, text: String(m.text).slice(0, 4000) })),
+    conversation: messages.slice(-12).filter(m => !isScore || m.role !== "student").map(m => ({
+      id: m.id,
+      role: m.role,
+      phase: m.phase,
+      text: String(m.text).slice(0, 4000),
+      ...(!isScore && m.visual ? { visualSummary: summarizeVisualForContext(m.visual) } : {}),
+    })),
     ...(isScore ? { rubric:SCORECARD_RUBRIC, assistance: session.supportHistory,
       stageDiagnostics: {
         diagnosisSummary: session.diagnosisSummary ?? [],
@@ -600,6 +655,8 @@ function normalizeTurnPayload(raw: unknown): unknown {
     out.demonstratedStages = Array.from(new Set(stages)).slice(0, 4);
   }
 
+  out.visual = normalizeTutorVisual(src.visual);
+
   return out;
 }
 
@@ -805,17 +862,10 @@ export class GeminiTutor implements Tutor {
 }
 
 export function initialGates() { return Object.fromEntries(REASONING_PHASES.map((phase, i) => [phase, { status: i ? "locked" : "pending", attemptCount: 0, correctiveCycleCount: 0, acceptedAt: null }])); }
-export function exposesAnswer(turn: Pick<Turn,"message"|"feedback"|"question"|"evidence"|"leaksSolution"|"incorrectStep"|"explanation"|"recommendedAction">, reference: any, response?: MathResponse) {
-  if (turn.leaksSolution) return true;
-  const answer = String(reference.finalAnswer ?? "").trim();
-  if (!answer || response && checkMath(response, reference.answerSpecification) === "correct") return false;
+function textExposesReferenceAnswer(rawText: string, reference: any): boolean {
+  const answer = String(reference?.finalAnswer ?? "").trim();
+  if (!answer) return false;
   const escaped = answer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const learnerEchoes = [response?.plainText ?? "", response?.latex ?? ""].map(v => v.trim().toLowerCase()).filter(Boolean);
-  const unquotedEvidence = turn.evidence.filter(item => {
-    const trimmed = item.trim().toLowerCase();
-    return trimmed && !learnerEchoes.some(echo => echo.includes(trimmed));
-  });
-  const rawText = [turn.message,turn.feedback,turn.question,...unquotedEvidence,turn.incorrectStep,turn.explanation,turn.recommendedAction].filter(Boolean).join(" ");
   const cleanText = rawText.replace(/[*_`#]+/g, "");
   const cleanLower = cleanText.toLowerCase();
   const explicitPattern = new RegExp(
@@ -831,6 +881,52 @@ export function exposesAnswer(turn: Pick<Turn,"message"|"feedback"|"question"|"e
     const normalizedStep = String(step).replace(/[*_`#]+/g, "").trim().toLowerCase();
     return normalizedStep.length >= 35 && !originalQuestionLower.includes(normalizedStep) && cleanLower.includes(normalizedStep);
   });
+}
+
+/**
+ * Checks whether an attached `TutorVisual` reveals the unworked final answer or worked solution steps.
+ *
+ * @param visual - Optional structured visual attachment.
+ * @param reference - Problem reference containing `finalAnswer` and `solutionSteps`.
+ * @param response - Optional learner response; if already correct, answer protection stands down.
+ * @returns `true` if any visual label, node, cell, or explanation leaks the answer.
+ */
+export function visualExposesAnswer(visual: TutorVisual | undefined, reference: any, response?: MathResponse): boolean {
+  if (!visual) return false;
+  const answer = String(reference?.finalAnswer ?? "").trim();
+  if (!answer || (response && checkMath(response, reference.answerSpecification) === "correct")) return false;
+  const visualTexts = extractVisualText(visual);
+  const combined = visualTexts.join(" ");
+  if (textExposesReferenceAnswer(combined, reference)) return true;
+
+  const answerLower = answer.toLowerCase();
+  const numericAnswer = Number(answer);
+  const isSimpleScalar = answer.length <= 25 && !/[?]/.test(answer);
+  if (!isSimpleScalar) return false;
+
+  return visualTexts.some((entry) => {
+    const clean = entry.replace(/[*_`#$\\]+/g, "").trim().toLowerCase();
+    if (clean === answerLower) return true;
+    if (Number.isFinite(numericAnswer) && entry.includes("=")) {
+      const rhs = entry.split("=").at(-1)?.replace(/[*_`#$\\\s]+/g, "").toLowerCase();
+      if (rhs === answerLower) return true;
+    }
+    return false;
+  });
+}
+
+export function exposesAnswer(turn: Pick<Turn,"message"|"feedback"|"question"|"evidence"|"leaksSolution"|"incorrectStep"|"explanation"|"recommendedAction"|"visual">, reference: any, response?: MathResponse) {
+  if (turn.leaksSolution) return true;
+  const answer = String(reference.finalAnswer ?? "").trim();
+  if (!answer || response && checkMath(response, reference.answerSpecification) === "correct") return false;
+  const learnerEchoes = [response?.plainText ?? "", response?.latex ?? ""].map(v => v.trim().toLowerCase()).filter(Boolean);
+  const unquotedEvidence = turn.evidence.filter(item => {
+    const trimmed = item.trim().toLowerCase();
+    return trimmed && !learnerEchoes.some(echo => echo.includes(trimmed));
+  });
+  const rawText = [turn.message,turn.feedback,turn.question,...unquotedEvidence,turn.incorrectStep,turn.explanation,turn.recommendedAction].filter(Boolean).join(" ");
+  if (textExposesReferenceAnswer(rawText, reference)) return true;
+  return visualExposesAnswer(turn.visual, reference, response);
 }
 export function allowedSupport(gates: any, _history: any[] = []) {
   const phase = REASONING_PHASES.find(p => gates[p]?.status !== "accepted");

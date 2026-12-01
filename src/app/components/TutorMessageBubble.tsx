@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from "react";
-import type { TutorMessage } from "@mindguide/contracts";
+import type { TutorMessage, TutorVisual } from "@mindguide/contracts";
 import { MathText } from "./MathText";
+import { InteractiveVisualCard } from "./visuals/InteractiveVisualCard";
 
 // Tutor replies may contain delimited math; saved equation-editor values are
 // appended to the message as a separate, undelimited LaTeX line.
@@ -22,6 +23,7 @@ export interface TutorMessageBubbleProps {
   role: TutorMessage["role"];
   text: string;
   phaseLabel?: string;
+  visual?: TutorVisual;
 }
 
 function renderMathSegment(segment: MathSegment, key: string): ReactNode {
@@ -224,14 +226,16 @@ export function TutorMessageBubble({
   role,
   text,
   phaseLabel,
+  visual,
 }: TutorMessageBubbleProps) {
   const student = role === "student";
+  const hasVisual = !student && Boolean(visual);
   return (
     <article aria-label={student ? "You" : "AI tutor"} className={`flex items-start gap-2.5 ${student ? "flex-row-reverse" : ""}`}>
       <span aria-hidden="true" className={`mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${student ? "bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300" : "bg-white dark:bg-slate-900 text-violet-600 dark:text-violet-300"}`}>
         {student ? "You" : "MG"}
       </span>
-      <div className={`min-w-0 max-w-[85%] overflow-x-auto break-words rounded-2xl px-4 py-3 text-sm leading-6 sm:max-w-[75%] ${student ? "whitespace-pre-wrap rounded-tr-md bg-violet-600 text-white" : "rounded-tl-md border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 shadow-sm"}`}>
+      <div className={`min-w-0 max-w-[85%] overflow-x-auto break-words rounded-2xl px-4 py-3 text-sm leading-6 ${hasVisual ? "sm:max-w-[85%]" : "sm:max-w-[75%]"} ${student ? "whitespace-pre-wrap rounded-tr-md bg-violet-600 text-white" : "rounded-tl-md border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 shadow-sm"}`}>
         {phaseLabel && (
           <span
             className={`mb-1 block text-[11px] font-semibold tracking-wide ${
@@ -248,7 +252,12 @@ export function TutorMessageBubble({
               const latex = display || part.startsWith("\\(") ? part.slice(2, -2) : part.startsWith("$") ? part.slice(1, -1) : part;
               return <span key={index} className={display ? "block overflow-x-auto py-2" : undefined}><MathText latex={latex} /></span>;
             })
-          : renderAssistantMarkdown(text)}
+          : (
+            <>
+              {renderAssistantMarkdown(text)}
+              {visual && <InteractiveVisualCard visual={visual} />}
+            </>
+          )}
       </div>
     </article>
   );

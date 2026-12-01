@@ -789,6 +789,7 @@ export function SecureSession() {
                 key={message.id}
                 role={message.role}
                 text={message.text}
+                visual={message.visual}
               />
             ))}
             {!messages.length && !session.needsOpening && (

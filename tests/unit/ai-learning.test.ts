@@ -1725,4 +1725,77 @@ describe('remediation regressions across the six core features', () => {
     expect(session.adaptiveRecommendation?.recommendedDifficulty).toBe('Intermediate');
     expect(session.adaptiveRecommendation?.decision).toBe('advance');
   });
+
+  it('persists interactive visuals on assistant messages, strips visual-only answer leaks without extra retries, and keeps diagram requests penalty-free', async () => {
+    const { session } = await start();
+    const safeVisual = {
+      kind: 'distribution_plot' as const,
+      title: 'Balancing Values Around the Mean',
+      parts: [
+        { id: 'v1', label: 'Data Points', explanation: 'Plot 4, 8, and 12 on the line to inspect symmetry.' },
+        { id: 'v2', label: 'Balance Point', explanation: 'The mean sits at the center of equal total distance.' },
+      ],
+      distribution: {
+        variant: 'number_line' as const,
+        min: 0,
+        max: 16,
+        markers: [
+          { value: 4, label: '4', partId: 'v1' },
+          { value: 12, label: '12', partId: 'v1' },
+        ],
+      },
+    };
+
+    const callsBeforeDiagramRequest = generate.mock.calls.length;
+    generate.mockResolvedValueOnce(response({
+      intent: 'question',
+      accepted: false,
+      feedback: 'Here is a number line to help visualize the spread.',
+      question: 'Which point sits halfway between 4 and 12?',
+      message: 'Here is a number line showing your values. Notice how they sit symmetrically—what value sits halfway between them?',
+      visual: safeVisual,
+    }));
+
+    const diagramTurn = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      expectedPhase: session.currentPhase,
+      revision: session.revision,
+      intent: 'answer',
+      response: { plainText: 'Can you show me a diagram for this?' },
+      requestId: crypto.randomUUID(),
+    });
+
+    expect(diagramTurn.tutorMessage.visual?.kind).toBe('distribution_plot');
+    expect(diagramTurn.session.responseCount).toBe(session.responseCount);
+    expect(diagramTurn.session.supportUsage ?? 0).toBe(0);
+    expect(generate).toHaveBeenCalledTimes(callsBeforeDiagramRequest + 1);
+
+    const savedMsg = await db.get(`sessions/${session.id}/messages/${diagramTurn.tutorMessage.id}`);
+    expect(savedMsg.data?.visual?.title).toBe('Balancing Values Around the Mean');
+
+    const callsBeforeLeakCheck = generate.mock.calls.length;
+    generate.mockResolvedValueOnce(response({
+      intent: 'question',
+      accepted: false,
+      message: 'Think about where the center of the three numbers sits.',
+      question: 'How do you find the center of three evenly spaced numbers?',
+      visual: {
+        ...safeVisual,
+        parts: [{ id: 'leak', label: 'Answer', explanation: 'The final answer is 8.' }],
+      },
+    }));
+
+    const strippedTurn = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      expectedPhase: diagramTurn.session.currentPhase,
+      revision: diagramTurn.session.revision,
+      intent: 'question',
+      response: { plainText: 'Can you show me another chart?' },
+      requestId: crypto.randomUUID(),
+    });
+
+    expect(strippedTurn.tutorMessage.visual).toBeUndefined();
+    expect(strippedTurn.tutorMessage.text).toContain('center of the three numbers');
+    expect(generate).toHaveBeenCalledTimes(callsBeforeLeakCheck + 1);
+  });
 });
