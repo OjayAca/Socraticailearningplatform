@@ -35,7 +35,7 @@ const DIALOG_DESCRIPTIONS: Record<HelpDialogVariant, string> = {
   session:
     "How the four Socratic stages, hints, math notation, and draft saving work during a live session.",
   admin:
-    "Content approval lifecycle, audit reason rules, and report privacy defaults.",
+    "How content review, action confirmation reasons, and student privacy in reports work.",
 };
 
 /**
@@ -174,14 +174,13 @@ function AdminHelpBody() {
           id="help-admin-workflow"
           className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400"
         >
-          Content Approval Lifecycle
+          Content Review &amp; Publishing
         </h3>
         <p className="mt-1.5 text-xs leading-5 text-slate-600 dark:text-slate-300">
           Problems move from <strong>Draft</strong> →{" "}
-          <strong>Pending validation</strong> → <strong>Approved</strong> or{" "}
-          <strong>Rejected</strong>. Only dependency-free drafts or rejected
-          records can be permanently deleted; approved or referenced items are
-          archived to preserve history.
+          <strong>Submitted for Approval</strong> → <strong>Approved</strong> or{" "}
+          <strong>Needs Revision</strong>. Drafts that haven&apos;t been used by students
+          can be deleted; published items are archived so past student work stays intact.
         </p>
       </section>
 
@@ -190,21 +189,21 @@ function AdminHelpBody() {
           id="help-admin-audit"
           className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400"
         >
-          Audit Reasons &amp; Report Privacy
+          Activity Records &amp; Student Privacy
         </h3>
         <ul className="mt-1.5 list-disc space-y-1.5 pl-5 text-xs leading-5 text-slate-600 dark:text-slate-300">
           <li>
-            <strong>Minimum 8 characters:</strong> Academic profile edits,
-            announcements, permanent content deletion, and post-score support
-            overrides.
+            <strong>Minimum 8 characters:</strong> Brief reasons entered in
+            confirmation popups for announcements, report exports, permanent
+            content deletion, or unlocking worked solutions.
           </li>
           <li>
-            <strong>Minimum 4 characters:</strong> User account status actions
-            and report CSV/print exports.
+            <strong>Minimum 4 characters:</strong> Brief reasons entered when
+            suspending or deactivating a user account.
           </li>
           <li>
-            <strong>Reports:</strong> Pseudonymized by default unless{" "}
-            <strong>Include identity</strong> is enabled.
+            <strong>Reports:</strong> Student names are hidden by default unless{" "}
+            <strong>Include student names</strong> is turned on when exporting.
           </li>
         </ul>
       </section>

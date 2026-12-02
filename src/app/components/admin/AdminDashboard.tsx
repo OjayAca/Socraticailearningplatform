@@ -593,8 +593,8 @@ export function SecureAdminDashboard() {
     <AdminShell active="dashboard">
       <div className="space-y-6">
         <PageTitle
-          title="System Administrator Dashboard"
-          description="Monitor learner activity, subject performance, critical thinking outcomes, and recent administrative events."
+          title="Educator & Admin Dashboard"
+          description="Monitor student activity, subject performance, Critical Thinking outcomes, and recent updates."
         />
 
         {error && (
@@ -858,10 +858,10 @@ export function SecureAdminDashboard() {
                   className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white"
                 >
                   <Activity aria-hidden="true" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                  Recent Administrative Activities
+                  Recent Activity
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Unified feed of registrations, completed sessions, content additions, and audit events
+                  Latest student sign-ups, completed sessions, content updates, and admin actions
                 </p>
               </div>
               <Link
@@ -933,7 +933,7 @@ export function SecureAdminDashboard() {
               Quick Actions
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Jump directly to core administrative workflows
+              Jump directly to common educator tasks
             </p>
             <div className="mt-4 grid gap-3">
               <Link
@@ -949,7 +949,7 @@ export function SecureAdminDashboard() {
                       Manage Users
                     </span>
                     <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      Search accounts, update academic profiles, manage status
+                      Search student and admin accounts or update access
                     </span>
                   </span>
                 </span>
@@ -969,10 +969,10 @@ export function SecureAdminDashboard() {
                   </span>
                   <span>
                     <span className="block text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Add Learning Content
+                      Add Problem
                     </span>
                     <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      Author and validate new problem bank items
+                      Create and review practice problems
                     </span>
                   </span>
                 </span>
@@ -1018,7 +1018,7 @@ export function SecureAdminDashboard() {
                       Generate Reports
                     </span>
                     <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      Preview and export audited CSV or print reports
+                      Preview and export class reports
                     </span>
                   </span>
                 </span>
@@ -1037,11 +1037,11 @@ export function SecureAdminDashboard() {
             <div>
               <h2 className="font-bold text-slate-950 dark:text-white">Recent learner sessions</h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Select a session to open the administrator formative review workspace.
+                Select a session to review student work and leave feedback.
               </p>
             </div>
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {data.problems.length} problems · {data.auditCount} audit logs
+              {data.problems.length} problems · {data.auditCount} activity logs
             </span>
           </div>
           {loading ? (

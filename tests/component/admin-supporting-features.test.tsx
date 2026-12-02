@@ -128,7 +128,7 @@ describe("administrator account safeguards", () => {
     renderRoute(<SecureAdminUsers />);
 
     await screen.findByText("Student One");
-    fireEvent.change(screen.getByPlaceholderText(/search name/i), { target: { value: "Second" } });
+    fireEvent.change(screen.getByPlaceholderText(/Search by name, email, student number, or section/i), { target: { value: "Second" } });
     expect(screen.queryByText("Student One")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for Second Learner" }));
@@ -137,12 +137,12 @@ describe("administrator account safeguards", () => {
       expect(mocks.adminManageUser).toHaveBeenCalledWith({
         userId: "student-2",
         action: "activate",
-        reason: "Authorized capstone account administration",
+        reason: "Account reactivated by educator",
       }),
     );
   });
 
-  it("directs privileged Auth operations to Firebase Console", async () => {
+  it("directs privileged Auth operations to system owner settings", async () => {
     mocks.getDocs.mockResolvedValue(snapshot([{ id: "student-3", displayName: "Deleted Learner", email: "deleted@example.com", role: "student", status: "deactivated" }]));
     renderRoute(<SecureAdminUsers />);
     await screen.findByText("Deleted Learner");
@@ -153,7 +153,8 @@ describe("administrator account safeguards", () => {
     await waitFor(()=>expect(mocks.adminManageUser).toHaveBeenCalledWith(expect.objectContaining({userId:"student-3",action:"activate"})));
     expect(screen.queryByRole("button", {name:"suspend"})).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "delete" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Firebase Console" })).toHaveAttribute("target", "_blank");
+    fireEvent.click(screen.getByText("For permanent account deletion or role changes, contact the system owner."));
+    expect(screen.getByRole("link", { name: "system account settings" })).toHaveAttribute("target", "_blank");
     expect(mocks.adminDeleteUser).not.toHaveBeenCalled();
   });
 
@@ -184,15 +185,18 @@ describe("administrator reports and announcements", () => {
     });
     renderRoute(<SecureAdminReports />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Report" }));
     expect(await screen.findByText("Learner A")).toBeVisible();
     expect(mocks.adminQueryReport).toHaveBeenCalledWith({ kind: "learning_progress", includeIdentity: false, limit: 250 });
 
     fireEvent.click(screen.getByRole("button", { name: /open print report/i }));
+    expect(await screen.findByText(/Include student names \(Identity\)/i)).toBeVisible();
+    expect(screen.getByText(/Reason for export \(minimum 8 characters/i)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Open Print View" }));
     expect(await screen.findByText("Prepared print destination")).toBeVisible();
   });
 
-  it("requires complete announcement input and reports delivery", async () => {
+  it("requires complete announcement input, confirms audit reason in modal, and reports delivery", async () => {
     mocks.adminPublishAnnouncement.mockResolvedValue({ delivered: 4 });
     renderRoute(<SecureAdminNotifications />);
 
@@ -203,11 +207,14 @@ describe("administrator reports and announcements", () => {
     expect(publish).toBeEnabled();
     fireEvent.click(publish);
 
+    const confirmSend = await screen.findByRole("button", { name: "Confirm & Send" });
+    fireEvent.click(confirmSend);
+
     expect(await screen.findByText(/delivered to 4 active students/i)).toBeVisible();
     expect(mocks.adminPublishAnnouncement).toHaveBeenCalledWith({
       title: "Staging notice",
       message: "Scheduled verification notice.",
-      reason: "Authorized capstone announcement",
+      reason: "Class announcement to active students",
     });
   });
   it("keeps a partial announcement available for retry and blocks a second in-flight click", async () => {
@@ -216,13 +223,15 @@ describe("administrator reports and announcements", () => {
     renderRoute(<SecureAdminNotifications />);
     fireEvent.change(screen.getByPlaceholderText("Announcement title"), { target: { value: "Notice" } });
     fireEvent.change(screen.getByPlaceholderText("Message for active students"), { target: { value: "Update" } });
-    const button = screen.getByRole("button", { name: /publish to active students/i });
-    fireEvent.click(button); fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: /publish to active students/i }));
+    const confirmSend = await screen.findByRole("button", { name: "Confirm & Send" });
+    fireEvent.click(confirmSend);
+    fireEvent.click(confirmSend);
     expect(mocks.adminPublishAnnouncement).toHaveBeenCalledTimes(1);
     resolve({ delivered: 400, total: 401, complete: false });
     expect(await screen.findByText(/400 of 401/)).toBeVisible();
     expect(screen.getByPlaceholderText("Announcement title")).toHaveValue("Notice");
-    expect(button).toBeEnabled();
+    expect(screen.getByRole("button", { name: /publish to active students/i })).toBeEnabled();
   });
 
 });
@@ -279,29 +288,31 @@ describe("administrator progress, logs, and settings recovery", () => {
     progressView.unmount();
     mocks.getDocs.mockRejectedValue(new Error("Audit logs are offline."));
     renderRoute(<SecureAdminLogs />);
-    expect(screen.getByText(/Practice uses live Gemini requests/)).toBeVisible();
+    expect(screen.getByText(/Review recent admin actions, AI tutor activity, and common student learning mistakes./)).toBeVisible();
     expect(screen.queryByText(/does not call a live AI service/)).not.toBeInTheDocument();
     expect(await screen.findByText("Audit logs are offline.")).toBeVisible();
   });
 
-  it("edits typed privacy settings and labels maintenance as cohort records", async () => {
+  it("edits everyday privacy settings, houses advanced policies in an accordion, and labels Class Access states plainly", async () => {
     mocks.getDoc.mockResolvedValue({ exists: () => true, data: () => ({ currentConsentVersion: "notice", sessionInactivityHours: 24 }) });
     const settingsView = renderRoute(<SecureAdminSettings />);
-    const editor = await screen.findByLabelText("Active consent policy ID");
+    await screen.findByLabelText(/Student Session Timeout/i);
+    fireEvent.click(screen.getByText("Advanced System Policies"));
+    const editor = await screen.findByLabelText("Active Consent Policy ID");
     await waitFor(() => expect(editor).toHaveValue("notice"));
-    fireEvent.change(screen.getByLabelText(/session inactivity hours/i), { target: { value: "48" } });
-    fireEvent.click(screen.getByRole("button", { name: /save audited settings/i }));
+    fireEvent.change(screen.getByLabelText(/Student Session Timeout/i), { target: { value: "48" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Settings/i }));
     await waitFor(() => expect(mocks.adminUpsertContent).toHaveBeenCalledWith({ collection: "system_settings", id: "privacy", value: { currentConsentVersion: "notice", sessionInactivityHours: 48, studyClosedAt: null } }));
     settingsView.unmount();
     renderRoute(<SecureAdminMaintenance />);
-    expect(await screen.findByText("closed")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Save cohort records" })).toBeVisible();
+    expect(await screen.findByText("Pause New Sessions")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save Access Settings" })).toBeVisible();
   });
   it("does not permit overwriting settings after a failed load", async () => {
     mocks.getDoc.mockRejectedValue(new Error("Settings unavailable"));
     renderRoute(<SecureAdminSettings />);
     expect(await screen.findByText("Settings unavailable")).toBeVisible();
-    expect(screen.getByRole("button", { name: /save audited settings/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Save Settings/i })).toBeDisabled();
   });
   it("shows full totals independently of the recent 50 sessions", async () => {
     mocks.getDocs.mockResolvedValueOnce(snapshot([])).mockResolvedValueOnce(snapshot(Array.from({ length: 50 }, (_, i) => ({ id: `session-${i}`, status: "submitted" })))).mockResolvedValueOnce(snapshot([]));
@@ -316,11 +327,11 @@ describe("administrator progress, logs, and settings recovery", () => {
     renderRoute(<SecureAdminProgressDetail />, "/admin/progress/missing", "/admin/progress/:userId");
     expect(await screen.findByText(/learner.*not found|profile.*not found/i)).toBeVisible();
   });
-  it("loads older logs and clearly labels the legacy AI feed", async () => {
+  it("loads older logs and clearly labels past AI issues", async () => {
     mocks.getDocs.mockResolvedValueOnce(snapshot(Array.from({ length: 100 }, (_, i) => ({ id: `audit-${i}`, action: `change-${i}` })))).mockResolvedValueOnce(snapshot([])).mockResolvedValueOnce(snapshot([{ id: "older", action: "older-change" }]));
     renderRoute(<SecureAdminLogs />);
     const older = await screen.findByRole("button", { name: "Load older logs" });
-    expect(screen.getByText("Legacy AI failures")).toBeVisible();
+    expect(screen.getByText("Past AI Issues")).toBeVisible();
     fireEvent.click(older);
     expect(await screen.findByText(/older-change/)).toBeVisible();
   });
@@ -354,15 +365,15 @@ describe("administrator review safeguards", () => {
     renderRoute(<SecureAdminReview />, "/admin/review/session-1", "/admin/review/:sessionId");
 
     await screen.findByText("Find the probability.");
-    const override = screen.getByRole("button", { name: /authorize full solution/i });
-    const reviewed = screen.getByRole("button", { name: /mark reviewed/i });
+    const override = screen.getByRole("button", { name: /unlock full solution/i });
+    const reviewed = screen.getByRole("button", { name: /mark as reviewed/i });
     expect(override).toBeDisabled();
     expect(reviewed).toBeDisabled();
 
-    fireEvent.change(screen.getByPlaceholderText("Required exception reason"), { target: { value: "Valid audited reason" } });
+    fireEvent.change(screen.getByPlaceholderText("Reason for unlocking (minimum 8 characters)"), { target: { value: "Valid audited reason" } });
     expect(override).toBeEnabled();
 
-    fireEvent.change(screen.getByRole("textbox", { name: /administrator formative comment/i }), { target: { value: "Good reasoning evidence." } });
+    fireEvent.change(screen.getByRole("textbox", { name: /teacher feedback/i }), { target: { value: "Good reasoning evidence." } });
     expect(reviewed).toBeEnabled();
     fireEvent.click(reviewed);
 
@@ -386,17 +397,17 @@ describe("administrator review safeguards", () => {
     );
     expect(screen.getByRole("button", { name: "Open administrator help" })).toBeVisible();
     expect(screen.getByText(/Submitted for review/)).toBeVisible();
-    expect(screen.getByText(/Minimum 8 characters required for audit log/)).toBeVisible();
+    expect(screen.getByText(/Minimum 8 characters required/)).toBeVisible();
 
-    fireEvent.change(screen.getByRole("textbox", { name: /administrator formative comment/i }), {
+    fireEvent.change(screen.getByRole("textbox", { name: /teacher feedback/i }), {
       target: { value: "Clarify your proof." },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Return for follow-up" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send Back for Follow-Up" }));
     expect(await screen.findByText("Return session for follow-up?")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(mocks.adminReviewSession).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Return for follow-up" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send Back for Follow-Up" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirm return" }));
     await waitFor(() =>
       expect(mocks.adminReviewSession).toHaveBeenCalledWith({
@@ -423,11 +434,11 @@ describe("administrator review safeguards", () => {
 
     renderRoute(<SecureAdminUsers />);
     await screen.findByText("Student One");
-    expect(screen.getByText(/Minimum 4 characters required for account actions/)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for Student One" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Suspend Account" }));
     expect(await screen.findByText("Suspend user account?")).toBeVisible();
+    expect(screen.getByText(/Reason for action \(minimum 4 characters/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(mocks.adminManageUser).not.toHaveBeenCalled();
 
@@ -438,15 +449,16 @@ describe("administrator review safeguards", () => {
       expect(mocks.adminManageUser).toHaveBeenCalledWith({
         userId: "student-1",
         action: "suspend",
-        reason: "Authorized capstone account administration",
+        reason: "Administrative account update",
       }),
     );
   });
 
   it("enforces date min/max bounds and attaches topic autocomplete datalist on SecureAdminReports", () => {
     const { container } = renderRoute(<SecureAdminReports />);
-    const fromInput = screen.getByLabelText(/From \(Manila\)/);
-    const toInput = screen.getByLabelText(/Through \(Manila\)/);
+    const fromInput = screen.getByLabelText("From Date");
+    const toInput = screen.getByLabelText("To Date");
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
     const topicInput = screen.getByLabelText(/Exact topic/);
 
     fireEvent.change(fromInput, { target: { value: "2026-10-01" } });
@@ -458,7 +470,7 @@ describe("administrator review safeguards", () => {
     expect(container.querySelectorAll("#admin-report-topics option").length).toBeGreaterThan(0);
   });
 
-  it("triggers bulk verification sync from User Account Management and Cohort Participants", async () => {
+  it("triggers bulk verification sync from User Accounts overflow menu and Class Access Student Roster", async () => {
     mocks.adminSyncEmailVerification.mockResolvedValue({
       checked: 2,
       updated: 1,
@@ -482,9 +494,10 @@ describe("administrator review safeguards", () => {
 
     const usersView = renderRoute(<SecureAdminUsers />);
     await screen.findByText("Student One");
-    fireEvent.click(screen.getByRole("button", { name: "Sync verification" }));
+    fireEvent.click(screen.getByRole("button", { name: "More user actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sync verification" }));
     expect(
-      await screen.findByText("Synced verification for 2 accounts (1 updated, 2 verified, 0 unverified)."),
+      await screen.findByText("Checked 2 accounts (1 updated, 2 verified, 0 unverified)."),
     ).toBeVisible();
     expect(mocks.adminSyncEmailVerification).toHaveBeenCalledTimes(1);
     usersView.unmount();
@@ -505,7 +518,7 @@ describe("administrator review safeguards", () => {
       .mockResolvedValueOnce(snapshot([{ id: "student-1", status: "admitted" }]));
 
     renderRoute(<SecureAdminMaintenance />);
-    fireEvent.click(await screen.findByRole("button", { name: /participant records/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /student roster/i }));
     await screen.findByText("Student One");
     fireEvent.click(screen.getByRole("button", { name: "Sync verification" }));
     expect(

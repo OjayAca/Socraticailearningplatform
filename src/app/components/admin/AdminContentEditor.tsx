@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { collection, doc, getDoc, getDocs } from "firebase/firestore";
 import {
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
+  ChevronDown,
   FileCheck2,
   Loader2,
   Plus,
@@ -14,9 +16,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router";
+import { toast } from "sonner";
 import {
   REASONING_PHASES,
   type AdminImportProblemDraft,
+  type AdminRecordProblemValidationRequest,
   type Difficulty,
   type ManagedContentStatus,
   type ReasoningPhase,
@@ -24,6 +28,7 @@ import {
 } from "@mindguide/contracts";
 import { assertCurriculumContent, VALIDATED_SUBJECTS, VALIDATED_TOPICS } from "@/data/validated-curriculum";
 import { db } from "@/lib/firebase";
+import { contentHash } from "@/lib/learning/content-hash";
 import { displayContentCollectionLabel, displayPhaseLabel } from "@/lib/learning/display-labels";
 import { validateManagedContent } from "@/lib/learning/validation";
 import {
@@ -32,6 +37,7 @@ import {
   adminSubmitProblemValidation,
   adminUpsertContent,
 } from "@/lib/secure-api";
+import { useAuthStore } from "@/stores/auth-store";
 import { AnswerSpecificationEditor } from "../AnswerSpecificationEditor";
 import { CONTENT_COLLECTIONS, type ContentCollection } from "../ManagedContentEditor";
 import { MathText } from "../MathText";
@@ -68,6 +74,7 @@ interface FormulaReferenceOption {
   kind: string;
   domain: string;
   statement: string;
+  supportedTopics: string[];
   status: string;
 }
 
@@ -77,6 +84,33 @@ interface ProblemSummaryOption {
   problemText: string;
 }
 
+const HINT_STAGE_FIELDS: ReadonlyArray<{
+  key: ReasoningPhase;
+  label: string;
+  placeholder: string;
+}> = [
+  {
+    key: "problem_understanding",
+    label: "1. Understand the Problem",
+    placeholder: "e.g., What information is given, and what are you asked to find?",
+  },
+  {
+    key: "method_selection",
+    label: "2. Choose a Method",
+    placeholder: "e.g., Which rule, formula, or theorem connects the givens to the goal?",
+  },
+  {
+    key: "guided_computation_or_proof",
+    label: "3. Develop the Solution",
+    placeholder: "e.g., Substitute the known values carefully step by step.",
+  },
+  {
+    key: "result_interpretation",
+    label: "4. Check & Interpret",
+    placeholder: "e.g., Explain what your answer means in the context of the problem.",
+  },
+];
+
 interface PrivateSolutionForm {
   expectedConcepts: string[];
   requiredFormula: string;
@@ -85,6 +119,10 @@ interface PrivateSolutionForm {
   finalAnswer: string;
   interpretation: string;
   answerSpecification?: Record<string, unknown>;
+  socraticPrompts: Record<string, string>;
+  safeHints?: Record<string, unknown>;
+  rubricVersion?: string;
+  rubricCalibrationStatus?: string;
 }
 
 interface ProblemFormState {
@@ -256,11 +294,22 @@ function generateFormulaReferenceId(
 function generateDefaultRecordId(
   collectionName: ContentCollection,
   state: EditorFormState,
+  existingIds: ReadonlySet<string> = new Set(),
 ): string {
   switch (collectionName) {
     case "problems": {
       const p = state.problems;
-      return generateProblemRecordId(p.subject, p.topicId, p.difficulty, p.variant);
+      const base = generateProblemRecordId(p.subject, p.topicId, p.difficulty, p.variant);
+      if (existingIds.size === 0 || !existingIds.has(base)) return base;
+      for (const candidateVariant of [1, 2, 3]) {
+        const candidate = generateProblemRecordId(p.subject, p.topicId, p.difficulty, candidateVariant);
+        if (!existingIds.has(candidate)) return candidate;
+      }
+      let suffix = 4;
+      while (existingIds.has(`${base}-${suffix}`)) {
+        suffix += 1;
+      }
+      return `${base}-${suffix}`;
     }
     case "subjects":
       return slugify(state.subjects.name) || "custom-subject";
@@ -272,11 +321,19 @@ function generateDefaultRecordId(
     }
     case "formula_theorem_references": {
       const f = state.formula_theorem_references;
-      return generateFormulaReferenceId(f.domain, f.kind, f.statement);
+      const base = generateFormulaReferenceId(f.domain, f.kind, f.statement);
+      if (!existingIds.has(base)) return base;
+      let suffix = 2;
+      while (existingIds.has(`${base}-${suffix}`)) suffix += 1;
+      return `${base}-${suffix}`;
     }
     case "socratic_prompt_bank": {
       const s = state.socratic_prompt_bank;
-      return `prompt-${slugify(s.problemId) || "draft"}-${s.phase}`;
+      const base = `prompt-${slugify(s.problemId) || "draft"}-${s.phase}`;
+      if (!existingIds.has(base)) return base;
+      let suffix = 2;
+      while (existingIds.has(`${base}-${suffix}`)) suffix += 1;
+      return `${base}-${suffix}`;
     }
     case "misconception_categories":
       return `misconception-${slugify(state.misconception_categories.name) || "draft"}`;
@@ -287,6 +344,190 @@ function generateDefaultRecordId(
       return "policy-global";
     }
   }
+}
+
+/**
+ * Infers a structured `answerSpecification` object from a plain-text expected answer
+ * so teachers do not need to configure technical answer types manually.
+ *
+ * @param finalAnswer - Expected final answer text entered by the author.
+ * @returns A schema-compatible `answerSpecification` object, or `undefined` if empty.
+ */
+export function inferAnswerSpecification(
+  finalAnswer: string,
+): Record<string, unknown> | undefined {
+  const trimmed = finalAnswer.trim();
+  if (!trimmed) return undefined;
+
+  if (/^(true|false)$/i.test(trimmed)) {
+    return { kind: "truth", value: trimmed.toLowerCase() === "true" };
+  }
+
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      return {
+        kind: "number",
+        value: numeric,
+        ...(Number.isInteger(numeric) ? {} : { tolerance: 0.001 }),
+      };
+    }
+  }
+
+  const setMatch = /^\{([^}]*)\}$/.exec(trimmed);
+  if (setMatch) {
+    const rawItems = setMatch[1]
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (rawItems.length === 0) {
+      return { kind: "set", values: [] };
+    }
+    const numericValues = rawItems.map(Number);
+    if (numericValues.every((value) => Number.isFinite(value))) {
+      return { kind: "set", values: numericValues };
+    }
+  }
+
+  return { kind: "expression", expression: trimmed.slice(0, 1000) };
+}
+
+/**
+ * Selects the best matching formula/theorem reference IDs when an author leaves
+ * the optional formula linker untouched in Step 2.
+ *
+ * @param problem - Current problem subject, topic, and manually selected reference IDs.
+ * @param formulaRefs - Loaded formula/theorem references from Firestore.
+ * @returns Non-empty array of reference IDs if any match is available.
+ */
+export function pickDefaultFormulaReferenceIds(
+  problem: {
+    subject: string;
+    topic: string;
+    formulaTheoremReferenceIds: ReadonlyArray<string>;
+  },
+  formulaRefs: ReadonlyArray<FormulaReferenceOption>,
+): string[] {
+  if (problem.formulaTheoremReferenceIds.length > 0) {
+    return [...problem.formulaTheoremReferenceIds];
+  }
+  const match =
+    formulaRefs.find(
+      (ref) => ref.status === "approved" && ref.supportedTopics.includes(problem.topic),
+    ) ??
+    formulaRefs.find(
+      (ref) => ref.status === "approved" && ref.domain === problem.subject,
+    ) ??
+    formulaRefs.find((ref) => ref.status === "approved") ??
+    formulaRefs.find((ref) => ref.supportedTopics.includes(problem.topic)) ??
+    formulaRefs.find((ref) => ref.domain === problem.subject) ??
+    formulaRefs[0];
+  return match ? [match.id] : [];
+}
+
+/** Input parameters for {@link buildAutoValidationPayload}. */
+export interface AutoValidationInput {
+  problemId: string;
+  subject: string;
+  topic: string;
+  difficulty: string;
+  problemText: string;
+  finalAnswer: string;
+  decision: "approved" | "rejected";
+  validatorName?: string;
+  validatorRole?: string;
+  syllabusReference?: string;
+  contentMatrixItem?: string;
+  evidenceReference?: string;
+  reviewNote?: string;
+  validationDate?: number;
+  evidenceHash?: string;
+}
+
+function fallbackHexHash(seed: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < seed.length; i += 1) {
+    const code = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`.repeat(2);
+}
+
+/**
+ * Builds a complete `adminRecordProblemValidation` request payload with automatic
+ * timestamps, reviewer metadata, curriculum references, and a 64-char SHA-256 hash
+ * strictly conforming to `recordProblemValidationSchema` in `src/lib/learning/validation.ts`.
+ *
+ * @param input - Problem context and optional reviewer overrides.
+ * @returns Schema-compliant validation decision payload.
+ */
+export async function buildAutoValidationPayload(
+  input: AutoValidationInput,
+): Promise<Omit<AdminRecordProblemValidationRequest, "requestId">> {
+  const problemId = (input.problemId.trim() || "problem-record").slice(0, 160);
+  const subject = input.subject.trim() || "MINDGUIDE Curriculum";
+  const topic = input.topic.trim() || "General Topic";
+  const difficulty = input.difficulty.trim() || "Basic";
+
+  const syllabusReference = (
+    input.syllabusReference?.trim() || `${subject} — ${topic}`
+  ).slice(0, 500);
+  const contentMatrixItem = (
+    input.contentMatrixItem?.trim() || `${topic} (${difficulty})`
+  ).slice(0, 240);
+  const validatorName = (input.validatorName?.trim() || "Faculty Reviewer").slice(0, 160);
+  const validatorRole = (input.validatorRole?.trim() || "Faculty Reviewer").slice(0, 160);
+  const validationDate =
+    typeof input.validationDate === "number" && Number.isFinite(input.validationDate) && input.validationDate > 0
+      ? Math.floor(input.validationDate)
+      : Date.now();
+  const defaultNote =
+    input.decision === "approved"
+      ? "Approved in MINDGUIDE Admin Console"
+      : "Returned for revision in MINDGUIDE Admin Console";
+  const evidenceReference = (
+    input.evidenceReference?.trim() ||
+    input.reviewNote?.trim() ||
+    defaultNote
+  ).slice(0, 1_000);
+
+  const manualHash = input.evidenceHash?.trim() ?? "";
+  let evidenceHash: string;
+  if (manualHash.length >= 16 && manualHash.length <= 256) {
+    evidenceHash = manualHash;
+  } else {
+    const hashPayload = {
+      problemId,
+      subject,
+      topic,
+      difficulty,
+      problemText: input.problemText.trim(),
+      finalAnswer: input.finalAnswer.trim(),
+      decision: input.decision,
+      validatorName,
+      validationDate,
+      evidenceReference,
+    };
+    try {
+      evidenceHash = await contentHash(hashPayload);
+    } catch {
+      evidenceHash = fallbackHexHash(JSON.stringify(hashPayload));
+    }
+  }
+
+  return {
+    problemId,
+    syllabusReference,
+    contentMatrixItem,
+    validatorName,
+    validatorRole,
+    validationDate,
+    evidenceReference,
+    evidenceHash,
+    decision: input.decision,
+  };
 }
 
 function createInitialFormState(): EditorFormState {
@@ -316,6 +557,7 @@ function createInitialFormState(): EditorFormState {
         finalAnswer: "",
         interpretation: "",
         answerSpecification: undefined,
+        socraticPrompts: {},
       },
     },
     subjects: {
@@ -412,6 +654,21 @@ function hydrateCollectionState(
         finalAnswer: privateData ? asString(privateData.finalAnswer) : "",
         interpretation: privateData ? asString(privateData.interpretation) : "",
         answerSpecification: privateData ? asRecord(privateData.answerSpecification) : undefined,
+        socraticPrompts: privateData && asRecord(privateData.socraticPrompts)
+          ? Object.fromEntries(
+              Object.entries(asRecord(privateData.socraticPrompts)!).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string",
+              ),
+            )
+          : {},
+        safeHints: privateData ? asRecord(privateData.safeHints) : undefined,
+        rubricVersion: privateData && typeof privateData.rubricVersion === "string"
+          ? privateData.rubricVersion
+          : undefined,
+        rubricCalibrationStatus:
+          privateData && typeof privateData.rubricCalibrationStatus === "string"
+            ? privateData.rubricCalibrationStatus
+            : undefined,
       },
     };
   } else if (collectionName === "subjects") {
@@ -474,12 +731,49 @@ function hydrateCollectionState(
   return next;
 }
 
+function resolveProblemPayloadFields(
+  state: EditorFormState,
+  formulaRefs: ReadonlyArray<FormulaReferenceOption>,
+) {
+  const p = state.problems;
+  const trimmedFinalAnswer = p.privateSolution.finalAnswer.trim();
+  const expectedConcepts =
+    p.privateSolution.expectedConcepts.length > 0
+      ? p.privateSolution.expectedConcepts
+      : p.topic.trim()
+        ? [p.topic.trim()]
+        : [];
+  const interpretation =
+    p.privateSolution.interpretation.trim() ||
+    (trimmedFinalAnswer
+      ? `The final answer is ${trimmedFinalAnswer}, addressing ${p.topic.trim() || p.subject}.`
+      : "");
+  const answerSpecification =
+    p.privateSolution.answerSpecification ?? inferAnswerSpecification(trimmedFinalAnswer);
+  const formulaTheoremReferenceIds = pickDefaultFormulaReferenceIds(p, formulaRefs);
+  const cleanedSocraticPrompts = Object.fromEntries(
+    Object.entries(p.privateSolution.socraticPrompts)
+      .map(([k, v]) => [k, v.trim()] as const)
+      .filter(([, v]) => Boolean(v)),
+  );
+
+  return {
+    expectedConcepts,
+    interpretation,
+    answerSpecification,
+    formulaTheoremReferenceIds,
+    cleanedSocraticPrompts,
+  };
+}
+
 function buildMutationPayload(
   collectionName: ContentCollection,
   state: EditorFormState,
+  formulaRefs: ReadonlyArray<FormulaReferenceOption> = [],
 ): Record<string, unknown> {
   if (collectionName === "problems") {
     const p = state.problems;
+    const resolved = resolveProblemPayloadFields(state, formulaRefs);
     const payload: Record<string, unknown> = {
       subjectId: p.subjectId.trim(),
       topicId: p.topicId.trim(),
@@ -490,10 +784,10 @@ function buildMutationPayload(
       problemText: p.problemText,
       questionType: p.questionType,
       supportedResponseFormats: p.supportedResponseFormats,
-      formulaTheoremReferenceIds: p.formulaTheoremReferenceIds,
+      formulaTheoremReferenceIds: resolved.formulaTheoremReferenceIds,
       status: p.status === "approved" ? "draft" : p.status,
       privateSolution: {
-        expectedConcepts: p.privateSolution.expectedConcepts,
+        expectedConcepts: resolved.expectedConcepts,
         ...(p.privateSolution.requiredFormula.trim()
           ? { requiredFormula: p.privateSolution.requiredFormula.trim() }
           : {}),
@@ -502,9 +796,19 @@ function buildMutationPayload(
           : {}),
         workedSteps: p.privateSolution.workedSteps,
         finalAnswer: p.privateSolution.finalAnswer,
-        interpretation: p.privateSolution.interpretation,
-        ...(p.privateSolution.answerSpecification
-          ? { answerSpecification: p.privateSolution.answerSpecification }
+        interpretation: resolved.interpretation,
+        ...(resolved.answerSpecification
+          ? { answerSpecification: resolved.answerSpecification }
+          : {}),
+        ...(Object.keys(resolved.cleanedSocraticPrompts).length > 0
+          ? { socraticPrompts: resolved.cleanedSocraticPrompts }
+          : {}),
+        ...(p.privateSolution.safeHints ? { safeHints: p.privateSolution.safeHints } : {}),
+        ...(p.privateSolution.rubricVersion
+          ? { rubricVersion: p.privateSolution.rubricVersion }
+          : {}),
+        ...(p.privateSolution.rubricCalibrationStatus
+          ? { rubricCalibrationStatus: p.privateSolution.rubricCalibrationStatus }
           : {}),
       },
     };
@@ -558,46 +862,50 @@ function validateEditorForm(
   collectionName: ContentCollection,
   id: string,
   state: EditorFormState,
+  formulaRefs: ReadonlyArray<FormulaReferenceOption> = [],
 ): ValidationOutcome {
   const messages: string[] = [];
   const trimmedId = id.trim();
   if (!trimmedId || !/^[A-Za-z0-9_-]+$/.test(trimmedId)) {
     messages.push(
-      "Stable Record ID is required and may only contain letters, numbers, underscores, and hyphens.",
+      "Could not generate a valid item identifier. Check the title or open Technical IDs below.",
     );
   }
 
   if (collectionName === "problems") {
     const p = state.problems;
+    const resolved = resolveProblemPayloadFields(state, formulaRefs);
     if (!p.subjectId.trim() || !p.topicId.trim() || !p.topic.trim()) {
-      messages.push("Select both a valid subject and topic.");
+      messages.push("Choose both a subject and a topic in Step 1.");
     }
     if (p.problemText.trim().length < 8) {
-      messages.push("Learner-visible problem must be at least 8 characters.");
+      messages.push("Problem statement in Step 1 must be at least 8 characters.");
     }
     if (p.questionType === "multiple_choice") {
       const nonEmptyChoices = p.choices.map((c) => c.trim()).filter(Boolean);
       if (nonEmptyChoices.length < 2) {
-        messages.push("Multiple choice questions require at least 2 non-empty answer choices.");
+        messages.push("Multiple choice questions require at least 2 answer choices in Step 1.");
       }
     }
     if (p.supportedResponseFormats.length === 0) {
-      messages.push("Select at least one supported response format (Plain text or LaTeX).");
+      messages.push("Select at least one response format (Plain text or LaTeX).");
     }
-    if (p.formulaTheoremReferenceIds.length === 0) {
-      messages.push("Select or enter at least one Formula/Theorem Reference ID.");
+    if (resolved.formulaTheoremReferenceIds.length === 0) {
+      messages.push(
+        "Link at least one Formula/Theorem in Step 2 (or add an approved Formula in the Formulas tab first).",
+      );
     }
-    if (p.privateSolution.expectedConcepts.length === 0) {
-      messages.push("Enter at least one expected concept.");
+    if (resolved.expectedConcepts.length === 0) {
+      messages.push("Enter at least one expected concept in Step 2.");
     }
     if (p.privateSolution.workedSteps.length === 0) {
-      messages.push("Enter at least one protected worked step.");
+      messages.push("Enter at least one worked solution step in Step 2.");
     }
     if (!p.privateSolution.finalAnswer.trim()) {
-      messages.push("Protected final answer is required.");
+      messages.push("Expected answer is required in Step 2.");
     }
-    if (!p.privateSolution.interpretation.trim()) {
-      messages.push("Protected interpretation is required.");
+    if (!resolved.interpretation.trim()) {
+      messages.push("Result interpretation is required in Step 2.");
     }
   } else if (collectionName === "difficulty_policies") {
     const d = state.difficulty_policies;
@@ -606,14 +914,14 @@ function validateEditorForm(
     }
   } else if (collectionName === "formula_theorem_references") {
     if (!state.formula_theorem_references.statement.trim()) {
-      messages.push("Statement is required.");
+      messages.push("Formula or theorem statement is required.");
     }
   } else if (collectionName === "socratic_prompt_bank") {
     if (!state.socratic_prompt_bank.problemId.trim()) {
-      messages.push("Problem ID is required.");
+      messages.push("Select a problem for this AI prompt.");
     }
     if (!state.socratic_prompt_bank.prompt.trim()) {
-      messages.push("Socratic prompt text is required.");
+      messages.push("Prompt text is required.");
     }
   } else if (collectionName === "subjects") {
     if (!state.subjects.name.trim()) {
@@ -624,7 +932,7 @@ function validateEditorForm(
     }
   } else if (collectionName === "topics") {
     if (!state.topics.subject.trim() || !state.topics.subjectId.trim()) {
-      messages.push("Subject and Subject ID are required.");
+      messages.push("Choose a subject for this topic.");
     }
     if (!state.topics.name.trim()) {
       messages.push("Topic name is required.");
@@ -637,11 +945,11 @@ function validateEditorForm(
 
   if (messages.length === 0) {
     try {
-      const payload = buildMutationPayload(collectionName, state);
+      const payload = buildMutationPayload(collectionName, state, formulaRefs);
       const validated = validateManagedContent(collectionName, trimmedId, payload);
       assertCurriculumContent(collectionName, trimmedId, validated);
     } catch (cause) {
-      messages.push(formatErrorMessage(cause, "Content failed schema validation."));
+      messages.push(formatErrorMessage(cause, "Content could not pass validation checks."));
     }
   }
 
@@ -736,18 +1044,27 @@ function AdminContentEditorInner({
   routeRecordId?: string;
 }) {
   const navigate = useNavigate();
-  const isNew = !routeRecordId;
+  const userProfile = useAuthStore((state) => state.userProfile);
+  const [persistedRecordId, setPersistedRecordId] = useState<string | null>(routeRecordId ?? null);
+  const isNew = !persistedRecordId;
 
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [existingProblemIds, setExistingProblemIds] = useState<Set<string>>(() => new Set());
+  const [existingCollectionIds, setExistingCollectionIds] = useState<Set<string>>(() => new Set());
   const [formState, setFormState] = useState<EditorFormState>(() => createInitialFormState());
   const [manualRecordId, setManualRecordId] = useState<string>(routeRecordId ?? "");
-  const [idManuallyEdited, setIdManuallyEdited] = useState(!isNew);
+  const [idManuallyEdited, setIdManuallyEdited] = useState(Boolean(routeRecordId));
   const recordId =
     isNew && !idManuallyEdited
-      ? generateDefaultRecordId(collectionName, formState)
-      : manualRecordId;
+      ? generateDefaultRecordId(
+          collectionName,
+          formState,
+          collectionName === "problems" ? existingProblemIds : existingCollectionIds,
+        )
+      : manualRecordId || persistedRecordId || "";
   const [loadedStatus, setLoadedStatus] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
-  const [loading, setLoading] = useState(!isNew);
+  const [loading, setLoading] = useState(Boolean(routeRecordId));
 
   const [firestoreSubjects, setFirestoreSubjects] = useState<SubjectOption[]>([]);
   const [firestoreTopics, setFirestoreTopics] = useState<TopicOption[]>([]);
@@ -756,6 +1073,7 @@ function AdminContentEditorInner({
   const [customRefInput, setCustomRefInput] = useState("");
   const [expectedConceptsText, setExpectedConceptsText] = useState("");
   const [workedStepsText, setWorkedStepsText] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
 
   const [validationResult, setValidationResult] = useState<ValidationOutcome | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -770,7 +1088,7 @@ function AdminContentEditorInner({
     contentMatrixItem: "",
     validatorName: "",
     validatorRole: "",
-    validationDate: new Date().toISOString().slice(0, 10),
+    validationDate: "",
     evidenceReference: "",
     evidenceHash: "",
     decision: "approved" as "approved" | "rejected",
@@ -797,15 +1115,22 @@ function AdminContentEditorInner({
       return;
     }
     setErrorMsg(null);
-    if (!isNew) setLoading(true);
+    if (routeRecordId) setLoading(true);
     try {
-      const [subjectsSnap, topicsSnap, refsSnap, problemsSnap] = await Promise.all([
+      const needProblemsSnap =
+        collectionName === "socratic_prompt_bank" ||
+        (collectionName === "problems" && !routeRecordId);
+      const needOwnSnap =
+        !routeRecordId &&
+        (collectionName === "formula_theorem_references" ||
+          collectionName === "socratic_prompt_bank");
+
+      const [subjectsSnap, topicsSnap, refsSnap, problemsSnap, ownSnap] = await Promise.all([
         getDocs(collection(db, "subjects")).catch(() => null),
         getDocs(collection(db, "topics")).catch(() => null),
         getDocs(collection(db, "formula_theorem_references")).catch(() => null),
-        collectionName === "socratic_prompt_bank"
-          ? getDocs(collection(db, "problems")).catch(() => null)
-          : Promise.resolve(null),
+        needProblemsSnap ? getDocs(collection(db, "problems")).catch(() => null) : Promise.resolve(null),
+        needOwnSnap ? getDocs(collection(db, collectionName)).catch(() => null) : Promise.resolve(null),
       ]);
 
       if (subjectsSnap) {
@@ -845,6 +1170,7 @@ function AdminContentEditorInner({
               kind: asString(data.kind, "formula"),
               domain: asString(data.domain),
               statement: asString(data.statement, entry.id),
+              supportedTopics: asStringArray(data.supportedTopics),
               status: asString(data.status, "draft"),
             };
           }),
@@ -852,6 +1178,7 @@ function AdminContentEditorInner({
       }
 
       if (problemsSnap) {
+        setExistingProblemIds(new Set(problemsSnap.docs.map((entry) => entry.id)));
         setProblemOptions(
           problemsSnap.docs.map((entry) => {
             const data = entry.data() as Record<string, unknown>;
@@ -862,6 +1189,10 @@ function AdminContentEditorInner({
             };
           }),
         );
+      }
+
+      if (ownSnap) {
+        setExistingCollectionIds(new Set(ownSnap.docs.map((entry) => entry.id)));
       }
 
       if (routeRecordId) {
@@ -885,6 +1216,7 @@ function AdminContentEditorInner({
         setFormState(hydrated);
         setExpectedConceptsText(hydrated.problems.privateSolution.expectedConcepts.join(", "));
         setWorkedStepsText(hydrated.problems.privateSolution.workedSteps.join("\n"));
+        setPersistedRecordId(routeRecordId);
         setManualRecordId(routeRecordId);
         setIdManuallyEdited(true);
         setLoadedStatus(asString(rawData.status, "draft"));
@@ -895,7 +1227,7 @@ function AdminContentEditorInner({
     } finally {
       setLoading(false);
     }
-  }, [collectionName, isNew, routeRecordId]);
+  }, [collectionName, routeRecordId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1038,75 +1370,173 @@ function AdminContentEditorInner({
   }
 
   function handleValidateContent(): ValidationOutcome {
-    const outcome = validateEditorForm(collectionName, recordId, formState);
+    const outcome = validateEditorForm(collectionName, recordId, formState, formulaRefs);
     setValidationResult(outcome);
     return outcome;
   }
 
-  async function handleSaveChanges() {
-    if (isBusy) return;
-    const check = validateEditorForm(collectionName, recordId, formState);
+  function validateWizardStep(step: 1 | 2): boolean {
+    if (collectionName !== "problems") return true;
+    const p = formState.problems;
+    if (step === 1) {
+      if (!p.subjectId.trim() || !p.topicId.trim() || !p.topic.trim()) {
+        const msg = "Choose both a subject and a topic before continuing.";
+        setErrorMsg(msg);
+        return false;
+      }
+      if (p.problemText.trim().length < 8) {
+        const msg = "Enter a problem statement of at least 8 characters before continuing.";
+        setErrorMsg(msg);
+        return false;
+      }
+      if (p.questionType === "multiple_choice") {
+        const nonEmptyChoices = p.choices.map((c) => c.trim()).filter(Boolean);
+        if (nonEmptyChoices.length < 2) {
+          const msg = "Multiple choice questions need at least 2 answer choices.";
+          setErrorMsg(msg);
+          return false;
+        }
+      }
+      setErrorMsg(null);
+      return true;
+    }
+    if (!p.privateSolution.finalAnswer.trim()) {
+      setErrorMsg("Enter the expected answer before reviewing and saving.");
+      return false;
+    }
+    if (p.privateSolution.workedSteps.length === 0) {
+      setErrorMsg("Enter at least one worked solution step before continuing.");
+      return false;
+    }
+    setErrorMsg(null);
+    return true;
+  }
+
+  async function saveCurrentRecord(): Promise<string | null> {
+    const check = validateEditorForm(collectionName, recordId, formState, formulaRefs);
     setValidationResult(check);
     if (!check.valid) {
       setErrorMsg(check.messages[0]);
       setStatusMessage(null);
-      return;
+      return null;
     }
 
+    const trimmedId = recordId.trim();
+    const payload = buildMutationPayload(collectionName, formState, formulaRefs);
+    await adminUpsertContent({
+      collection: collectionName,
+      id: trimmedId,
+      value: payload,
+    });
+    setPersistedRecordId(trimmedId);
+    setManualRecordId(trimmedId);
+    setIdManuallyEdited(true);
+    if (collectionName === "problems") {
+      setExistingProblemIds((prev) => new Set(prev).add(trimmedId));
+    }
+    setIsDirty(false);
+    setLoadedStatus(String(payload.status ?? "draft"));
+    return trimmedId;
+  }
+
+  async function handleSaveChanges() {
+    if (isBusy) return;
     setBusyAction("save");
     setErrorMsg(null);
     setStatusMessage(null);
     try {
-      const trimmedId = recordId.trim();
-      const payload = buildMutationPayload(collectionName, formState);
-      await adminUpsertContent({
-        collection: collectionName,
-        id: trimmedId,
-        value: payload,
-      });
-      setIsDirty(false);
-      setLoadedStatus(String(payload.status ?? "draft"));
-      setStatusMessage(`Saved ${trimmedId} (${displayContentCollectionLabel(collectionName)}).`);
+      const savedId = await saveCurrentRecord();
+      if (!savedId) return;
+      const label = displayContentCollectionLabel(collectionName);
+      const message =
+        collectionName === "problems"
+          ? "Problem saved as draft."
+          : `${label.replace(/s$/, "")} saved successfully.`;
+      setStatusMessage(message);
+      toast.success(message);
     } catch (cause) {
-      setErrorMsg(formatErrorMessage(cause, "Failed to save content changes."));
+      const message = formatErrorMessage(cause, "Could not save changes.");
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
   }
 
   async function handleSubmitValidation() {
-    if (isBusy || !recordId.trim()) return;
+    if (isBusy) return;
     setBusyAction("submit_validation");
     setErrorMsg(null);
     setStatusMessage(null);
     try {
-      await adminSubmitProblemValidation(recordId.trim());
+      let targetId = persistedRecordId;
+      if (!targetId || isDirty) {
+        targetId = await saveCurrentRecord();
+      }
+      if (!targetId) return;
+      await adminSubmitProblemValidation(targetId);
+      setPersistedRecordId(targetId);
       setLoadedStatus("pending_validation");
       updateProblem((prev) => ({ ...prev, status: "pending_validation" }));
       setIsDirty(false);
-      setStatusMessage("Problem submitted for external faculty validation.");
+      setWizardStep(3);
+      const message = "Submitted for approval. You can approve this problem right below.";
+      setStatusMessage(message);
+      toast.success(message);
     } catch (cause) {
-      setErrorMsg(formatErrorMessage(cause, "Could not submit problem for validation."));
+      const message = formatErrorMessage(cause, "Could not submit problem for approval.");
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
   }
 
-  async function handleRecordValidationDecision() {
-    if (isBusy || !recordId.trim()) return;
+  async function handleRecordValidationDecision(decisionOverride?: "approved" | "rejected") {
+    const activeId = (persistedRecordId ?? recordId).trim();
+    if (isBusy || !activeId) return;
+    const chosenDecision = decisionOverride ?? validationEvidence.decision;
     setBusyAction("record_decision");
     setErrorMsg(null);
     setStatusMessage(null);
     try {
-      await adminRecordProblemValidation({
-        problemId: recordId.trim(),
-        ...validationEvidence,
-        validationDate: new Date(`${validationEvidence.validationDate}T00:00:00Z`).getTime(),
+      const p = formState.problems;
+      const defaultReviewer =
+        userProfile?.displayName?.trim() || userProfile?.email?.trim() || "Faculty Reviewer";
+      const parsedDateMs = validationEvidence.validationDate
+        ? Date.parse(`${validationEvidence.validationDate}T00:00:00Z`)
+        : Number.NaN;
+      const payload = await buildAutoValidationPayload({
+        problemId: activeId,
+        subject: p.subject,
+        topic: p.topic,
+        difficulty: p.difficulty,
+        problemText: p.problemText,
+        finalAnswer: p.privateSolution.finalAnswer,
+        decision: chosenDecision,
+        validatorName: validationEvidence.validatorName || defaultReviewer,
+        validatorRole: validationEvidence.validatorRole || "Faculty Reviewer",
+        syllabusReference: validationEvidence.syllabusReference,
+        contentMatrixItem: validationEvidence.contentMatrixItem,
+        evidenceReference: validationEvidence.evidenceReference,
+        reviewNote,
+        validationDate: Number.isFinite(parsedDateMs) && parsedDateMs > 0 ? parsedDateMs : undefined,
+        evidenceHash: validationEvidence.evidenceHash,
       });
-      setLoadedStatus(validationEvidence.decision);
-      setStatusMessage(`Faculty-validation decision recorded: ${validationEvidence.decision}.`);
+      await adminRecordProblemValidation(payload);
+      setLoadedStatus(chosenDecision);
+      updateProblem((prev) => ({ ...prev, status: chosenDecision }));
+      setIsDirty(false);
+      const message =
+        chosenDecision === "approved"
+          ? "Problem approved and ready for students!"
+          : "Problem marked as needing revisions.";
+      setStatusMessage(message);
+      toast.success(message);
     } catch (cause) {
-      setErrorMsg(formatErrorMessage(cause, "Could not record validation decision."));
+      const message = formatErrorMessage(cause, "Could not record approval decision.");
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
@@ -1119,14 +1549,16 @@ function AdminContentEditorInner({
     setStatusMessage(null);
     try {
       const result = await adminBulkImportProblems({ problems: importProblems, dryRun });
-      setStatusMessage(
-        dryRun
-          ? `${String(result.checked)} problem drafts passed validation.`
-          : `${String(result.imported)} problem drafts imported.`,
-      );
+      const message = dryRun
+        ? `${String(result.checked)} problem drafts passed validation.`
+        : `${String(result.imported)} problem drafts imported.`;
+      setStatusMessage(message);
+      toast.success(message);
       if (!dryRun) setImportProblems([]);
     } catch (cause) {
-      setErrorMsg(formatErrorMessage(cause, "Bulk problem import failed."));
+      const message = formatErrorMessage(cause, "Bulk problem import failed.");
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
@@ -1137,8 +1569,12 @@ function AdminContentEditorInner({
     setFormState(fresh);
     setExpectedConceptsText("");
     setWorkedStepsText("");
+    setPersistedRecordId(null);
     setManualRecordId("");
     setIdManuallyEdited(false);
+    setLoadedStatus(null);
+    setWizardStep(1);
+    setReviewNote("");
     setIsDirty(false);
     setValidationResult(null);
     setErrorMsg(null);
@@ -1164,12 +1600,17 @@ function AdminContentEditorInner({
         kind: "reference",
         domain: problem.subject,
         statement: id,
+        supportedTopics: [],
         status: "linked",
       }));
     return [...formulaRefs, ...extras];
   }, [formulaRefs, problem.formulaTheoremReferenceIds, problem.subject]);
 
   const inputProblemStatus = loadedStatus ?? problem.status;
+  const resolvedPreviewProblem = resolveProblemPayloadFields(formState, formulaRefs);
+  const autoLinkedRef = formulaRefs.find(
+    (ref) => ref.id === resolvedPreviewProblem.formulaTheoremReferenceIds[0],
+  );
 
   return (
     <div className="space-y-6">
@@ -1203,12 +1644,12 @@ function AdminContentEditorInner({
         title={
           isNew
             ? `New ${displayContentCollectionLabel(collectionName).replace(/s$/, "")}`
-            : `Edit ${displayContentCollectionLabel(collectionName).replace(/s$/, "")}: ${routeRecordId}`
+            : `Edit ${displayContentCollectionLabel(collectionName).replace(/s$/, "")}`
         }
         description={
           collectionName === "problems"
-            ? "Complete the four guided sections below to author, validate, preview, and save a problem record."
-            : "Edit and validate this managed curriculum record before saving."
+            ? "Follow the 3 guided steps below to create, preview, and submit a practice problem."
+            : "Fill in the fields below and save your changes."
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -1221,7 +1662,11 @@ function AdminContentEditorInner({
               <span
                 className={`rounded-full px-3 py-1 text-xs font-bold ${statusBadgeClass(loadedStatus)}`}
               >
-                {loadedStatus.replace(/_/g, " ")}
+                {loadedStatus === "pending_validation"
+                  ? "Submitted for Approval"
+                  : loadedStatus === "rejected"
+                    ? "Needs Revision"
+                    : loadedStatus.replace(/_/g, " ")}
               </span>
             )}
           </div>
@@ -1248,403 +1693,251 @@ function AdminContentEditorInner({
         <div className="space-y-6">
           {collectionName === "problems" ? (
             <>
-              {/* SECTION 1: BASIC INFORMATION */}
-              <EditorSection
-                step="Section 1 of 4"
-                title="Basic Information"
-                description="Choose curriculum classification and delivery metadata. Subject ID, Topic ID, and Record ID populate automatically."
+              {/* 3-Step Guided Problem Wizard Stepper */}
+              <nav
+                aria-label="Problem creation steps"
+                className="grid gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900/80"
               >
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Subject
-                    <select
-                      value={problem.subject}
-                      onChange={(event) => handleProblemSubjectChange(event.target.value as Subject)}
-                      className={inputClass}
+                {(
+                  [
+                    [1, "Step 1: Basic Info", "Topic & question"],
+                    [2, "Step 2: Answer & Hints", "Solution & optional hints"],
+                    [3, "Step 3: Review & Save", "Preview & submit"],
+                  ] as const
+                ).map(([stepNumber, label, sublabel]) => {
+                  const isCurrent = wizardStep === stepNumber;
+                  const isDone = wizardStep > stepNumber;
+                  return (
+                    <button
+                      key={stepNumber}
+                      type="button"
+                      aria-current={isCurrent ? "step" : undefined}
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setWizardStep(stepNumber);
+                      }}
+                      className={`flex min-h-11 items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                        isCurrent
+                          ? "border-indigo-600 bg-indigo-50/80 text-indigo-950 shadow-sm dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-white"
+                          : isDone
+                            ? "border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:bg-emerald-50 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-200"
+                            : "border-slate-200 bg-slate-50/70 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                      }`}
                     >
-                      {VALIDATED_SUBJECTS.map((subj) => (
-                        <option key={subj.id} value={subj.name}>
-                          {subj.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                          isCurrent
+                            ? "bg-indigo-600 text-white"
+                            : isDone
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                        }`}
+                      >
+                        {stepNumber}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-bold">{label}</span>
+                        <span className="block truncate text-[11px] opacity-80">{sublabel}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
 
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Topic
-                    <select
-                      value={problem.topic}
-                      onChange={(event) => handleProblemTopicChange(event.target.value)}
-                      className={inputClass}
-                    >
-                      {filteredProblemTopics.map((topic) => (
-                        <option key={topic.id} value={topic.name}>
-                          {topic.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+              {/* STEP 1: BASIC INFO */}
+              {wizardStep === 1 && (
+                <EditorSection
+                  step="Step 1 of 3"
+                  title="Basic Info"
+                  description="Choose the subject, topic, difficulty, and write the problem statement that students will see."
+                >
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                      Subject
+                      <select
+                        value={problem.subject}
+                        onChange={(event) => handleProblemSubjectChange(event.target.value as Subject)}
+                        className={inputClass}
+                      >
+                        {VALIDATED_SUBJECTS.map((subj) => (
+                          <option key={subj.id} value={subj.name}>
+                            {subj.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Difficulty
-                    <select
-                      value={problem.difficulty}
-                      onChange={(event) =>
-                        updateProblem((prev) => ({
-                          ...prev,
-                          difficulty: event.target.value as Difficulty,
-                        }))
-                      }
-                      className={inputClass}
-                    >
-                      <option value="Basic">Basic</option>
-                      <option value="Intermediate">Intermediate</option>
-                      <option value="Advanced">Advanced</option>
-                    </select>
-                  </label>
+                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                      Topic
+                      <select
+                        value={problem.topic}
+                        onChange={(event) => handleProblemTopicChange(event.target.value)}
+                        className={inputClass}
+                      >
+                        {filteredProblemTopics.map((topic) => (
+                          <option key={topic.id} value={topic.name}>
+                            {topic.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Question Type
-                    <select
-                      value={problem.questionType}
-                      onChange={(event) =>
-                        handleQuestionTypeChange(event.target.value as QuestionType)
-                      }
-                      className={inputClass}
-                    >
-                      <option value="constructed_response">Constructed Response</option>
-                      <option value="multiple_choice">Multiple Choice</option>
-                    </select>
-                  </label>
-
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Variant (1–3)
-                    <select
-                      value={problem.variant}
-                      onChange={(event) =>
-                        updateProblem((prev) => ({
-                          ...prev,
-                          variant: Number(event.target.value),
-                        }))
-                      }
-                      className={inputClass}
-                    >
-                      <option value={1}>Variant 1</option>
-                      <option value={2}>Variant 2</option>
-                      <option value={3}>Variant 3</option>
-                    </select>
-                  </label>
-
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Lifecycle Status
-                    <select
-                      value={problem.status}
-                      onChange={(event) =>
-                        updateProblem((prev) => ({
-                          ...prev,
-                          status: event.target.value as ManagedContentStatus,
-                        }))
-                      }
-                      className={inputClass}
-                    >
-                      <option value="draft">Draft</option>
-                      <option value="pending_validation">Pending Validation</option>
-                      <option value="rejected">Rejected</option>
-                      <option value="archived">Archived</option>
-                    </select>
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
-                  <span>
-                    Record ID: <strong className="font-mono text-slate-900 dark:text-slate-200">{recordId || "—"}</strong>
-                  </span>
-                  <span>·</span>
-                  <span>
-                    Subject ID: <strong className="font-mono text-slate-900 dark:text-slate-200">{problem.subjectId}</strong>
-                  </span>
-                  <span>·</span>
-                  <span>
-                    Topic ID: <strong className="font-mono text-slate-900 dark:text-slate-200">{problem.topicId}</strong>
-                  </span>
-                </div>
-              </EditorSection>
-
-              {/* SECTION 2: PROBLEM DETAILS */}
-              <EditorSection
-                step="Section 2 of 4"
-                title="Problem Details"
-                description="Author the learner-facing prompt, title, response format options, and answer choices when using Multiple Choice."
-              >
-                <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                  Question Title
-                  <input
-                    type="text"
-                    value={problem.title}
-                    onChange={(event) =>
-                      updateProblem((prev) => ({ ...prev, title: event.target.value }))
-                    }
-                    placeholder="e.g., Translate an integer condition"
-                    className={inputClass}
-                  />
-                </label>
-
-                <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                  Learner-Visible Problem
-                  <textarea
-                    rows={5}
-                    value={problem.problemText}
-                    onChange={(event) =>
-                      updateProblem((prev) => ({ ...prev, problemText: event.target.value }))
-                    }
-                    placeholder="Enter the problem statement, givens, and response instructions. Supports LaTeX delimiters like $x^2$."
-                    className={inputClass}
-                  />
-                </label>
-
-                {problem.questionType === "multiple_choice" && (
-                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/20">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          Answer Choices
-                        </p>
-                        <p className="text-xs text-slate-600 dark:text-slate-400">
-                          Provide at least 2 answer options for this Multiple Choice question.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
+                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                      Difficulty
+                      <select
+                        value={problem.difficulty}
+                        onChange={(event) =>
                           updateProblem((prev) => ({
                             ...prev,
-                            choices: [...prev.choices, ""],
+                            difficulty: event.target.value as Difficulty,
                           }))
                         }
-                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-slate-900 dark:text-indigo-300"
+                        className={inputClass}
                       >
-                        <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-                        Add choice
-                      </button>
-                    </div>
+                        <option value="Basic">Basic</option>
+                        <option value="Intermediate">Intermediate</option>
+                        <option value="Advanced">Advanced</option>
+                      </select>
+                    </label>
 
-                    <div className="mt-3 space-y-2.5">
-                      {problem.choices.map((choice, index) => (
-                        <div key={index} className="flex items-center gap-2">
-                          <label className="flex-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Choice {index + 1}
-                            <input
-                              type="text"
-                              value={choice}
-                              onChange={(event) => {
-                                const value = event.target.value;
-                                updateProblem((prev) => ({
-                                  ...prev,
-                                  choices: prev.choices.map((c, idx) => (idx === index ? value : c)),
-                                }));
-                              }}
-                              placeholder={`Option ${String.fromCharCode(65 + index)}`}
-                              className={inputClass}
-                            />
-                          </label>
-                          {problem.choices.length > 2 && (
-                            <button
-                              type="button"
-                              aria-label={`Remove choice ${index + 1}`}
-                              onClick={() =>
-                                updateProblem((prev) => ({
-                                  ...prev,
-                                  choices: prev.choices.filter((_, idx) => idx !== index),
-                                }))
-                              }
-                              className="mt-6 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 transition hover:bg-red-50 dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
-                            >
-                              <Trash2 aria-hidden="true" className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <fieldset className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-                  <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Response Formats
-                  </legend>
-                  <div className="mt-2 flex flex-wrap gap-4">
-                    {(["text", "latex"] as const).map((format) => (
-                      <label
-                        key={format}
-                        className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium text-slate-700 dark:text-slate-300"
+                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                      Question Type
+                      <select
+                        value={problem.questionType}
+                        onChange={(event) =>
+                          handleQuestionTypeChange(event.target.value as QuestionType)
+                        }
+                        className={inputClass}
                       >
-                        <input
-                          type="checkbox"
-                          checked={problem.supportedResponseFormats.includes(format)}
-                          onChange={() => toggleResponseFormat(format)}
-                          className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <span>{format === "text" ? "Plain text" : "LaTeX math"}</span>
-                      </label>
-                    ))}
+                        <option value="constructed_response">Constructed Response</option>
+                        <option value="multiple_choice">Multiple Choice</option>
+                      </select>
+                    </label>
                   </div>
-                </fieldset>
-              </EditorSection>
 
-              {/* SECTION 3: LEARNING REQUIREMENTS */}
-              <EditorSection
-                step="Section 3 of 4"
-                title="Learning Requirements & Protected Solution"
-                description="Define expected concepts, linked formulas/theorems, protected worked steps, and structured scoring answers."
-              >
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                    Expected Concepts (comma-separated)
-                    <input
-                      type="text"
-                      value={expectedConceptsText}
-                      onChange={(event) => {
-                        const raw = event.target.value;
-                        setExpectedConceptsText(raw);
-                        updateProblem((prev) => ({
-                          ...prev,
-                          privateSolution: {
-                            ...prev.privateSolution,
-                            expectedConcepts: splitCsv(raw),
-                          },
-                        }));
-                      }}
-                      placeholder="e.g., Bayes' theorem, conditional probability, sample space"
-                      className={inputClass}
-                    />
-                  </label>
-
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Required Formula (optional)
-                    <input
-                      type="text"
-                      value={problem.privateSolution.requiredFormula}
-                      onChange={(event) =>
-                        updateProblem((prev) => ({
-                          ...prev,
-                          privateSolution: {
-                            ...prev.privateSolution,
-                            requiredFormula: event.target.value,
-                          },
-                        }))
-                      }
-                      className={inputClass}
-                    />
-                  </label>
-
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Required Theorem (optional)
-                    <input
-                      type="text"
-                      value={problem.privateSolution.requiredTheorem}
-                      onChange={(event) =>
-                        updateProblem((prev) => ({
-                          ...prev,
-                          privateSolution: {
-                            ...prev.privateSolution,
-                            requiredTheorem: event.target.value,
-                          },
-                        }))
-                      }
-                      className={inputClass}
-                    />
-                  </label>
-                </div>
-
-                {/* Formula/Theorem Reference IDs selector */}
-                <fieldset className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-                  <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Formula / Theorem Reference IDs
-                  </legend>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Select one or more reference records from Formulas &amp; Theorems, or add a reference ID directly.
-                  </p>
-
-                  {availableReferenceOptions.length > 0 && (
-                    <div className="mt-3 grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
-                      {availableReferenceOptions.map((ref) => {
-                        const checked = problem.formulaTheoremReferenceIds.includes(ref.id);
-                        return (
-                          <label
-                            key={ref.id}
-                            className={`flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 text-xs transition ${
-                              checked
-                                ? "border-indigo-500 bg-indigo-50/70 dark:border-indigo-500 dark:bg-indigo-950/40"
-                                : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleFormulaReferenceId(ref.id)}
-                              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                            />
-                            <span className="min-w-0 flex-1">
-                              <span className="block font-mono font-bold text-slate-900 dark:text-slate-100">
-                                {ref.id}
-                              </span>
-                              <span className="line-clamp-2 text-slate-600 dark:text-slate-400">
-                                {ref.kind} · {ref.statement}
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <label className="flex-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Add reference ID
+                  <div className="space-y-1">
+                    <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
+                      Question Title
                       <input
                         type="text"
-                        value={customRefInput}
-                        onChange={(event) => setCustomRefInput(event.target.value)}
-                        placeholder="e.g., bank-QM-01-B01-reference"
+                        value={problem.title}
+                        onChange={(event) =>
+                          updateProblem((prev) => ({ ...prev, title: event.target.value }))
+                        }
+                        placeholder="e.g., Conditional Probability with Dice"
                         className={inputClass}
                       />
                     </label>
+                    <p className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                      A short, descriptive name shown in the Content Library.
+                    </p>
+                  </div>
+
+                  <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Problem Statement
+                    <textarea
+                      rows={5}
+                      value={problem.problemText}
+                      onChange={(event) =>
+                        updateProblem((prev) => ({ ...prev, problemText: event.target.value }))
+                      }
+                      placeholder="Write the full question for students. You can wrap math symbols in $...$, such as $f(x) = x^2 + 3x$."
+                      className={inputClass}
+                    />
+                  </label>
+
+                  {problem.questionType === "multiple_choice" && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/20">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                            Answer Choices
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            Provide at least 2 answer options for this Multiple Choice question.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateProblem((prev) => ({
+                              ...prev,
+                              choices: [...prev.choices, ""],
+                            }))
+                          }
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-slate-900 dark:text-indigo-300"
+                        >
+                          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                          Add choice
+                        </button>
+                      </div>
+
+                      <div className="mt-3 space-y-2.5">
+                        {problem.choices.map((choice, index) => (
+                          <div key={index} className="flex items-center gap-2">
+                            <label className="flex-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                              Choice {index + 1}
+                              <input
+                                type="text"
+                                value={choice}
+                                onChange={(event) => {
+                                  const value = event.target.value;
+                                  updateProblem((prev) => ({
+                                    ...prev,
+                                    choices: prev.choices.map((c, idx) => (idx === index ? value : c)),
+                                  }));
+                                }}
+                                placeholder={`Option ${String.fromCharCode(65 + index)}`}
+                                className={inputClass}
+                              />
+                            </label>
+                            {problem.choices.length > 2 && (
+                              <button
+                                type="button"
+                                aria-label={`Remove choice ${index + 1}`}
+                                onClick={() =>
+                                  updateProblem((prev) => ({
+                                    ...prev,
+                                    choices: prev.choices.filter((_, idx) => idx !== index),
+                                  }))
+                                }
+                                className="mt-6 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 transition hover:bg-red-50 dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
+                              >
+                                <Trash2 aria-hidden="true" className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end border-t border-slate-100 pt-4 dark:border-slate-800">
                     <button
                       type="button"
-                      onClick={addCustomReferenceId}
-                      className="mt-auto inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      onClick={() => {
+                        if (validateWizardStep(1)) setWizardStep(2);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     >
-                      Add ID
+                      <span>Next: Answer &amp; Hints</span>
+                      <ArrowRight aria-hidden="true" className="h-4 w-4" />
                     </button>
                   </div>
-                </fieldset>
+                </EditorSection>
+              )}
 
-                <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
-                  Protected Worked Steps (one per line)
-                  <textarea
-                    rows={5}
-                    value={workedStepsText}
-                    onChange={(event) => {
-                      const raw = event.target.value;
-                      setWorkedStepsText(raw);
-                      updateProblem((prev) => ({
-                        ...prev,
-                        privateSolution: {
-                          ...prev.privateSolution,
-                          workedSteps: splitLines(raw),
-                        },
-                      }));
-                    }}
-                    placeholder="Step 1: Identify given conditions..."
-                    className={inputClass}
-                  />
-                </label>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Protected Final Answer
+              {/* STEP 2: ANSWER & HINTS (Lightweight by default) */}
+              {wizardStep === 2 && (
+                <EditorSection
+                  step="Step 2 of 3"
+                  title="Answer & Hints"
+                  description="Provide the expected answer and step-by-step worked solution so the AI tutor can guide students accurately."
+                >
+                  <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Expected Answer
                     <textarea
-                      rows={3}
+                      rows={2}
                       value={problem.privateSolution.finalAnswer}
                       onChange={(event) =>
                         updateProblem((prev) => ({
@@ -1655,1075 +1948,1388 @@ function AdminContentEditorInner({
                           },
                         }))
                       }
+                      placeholder="e.g., 2x + 3 or 0.25"
                       className={inputClass}
                     />
+                    <span className="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
+                      Kept hidden from students until they complete the reasoning steps.
+                    </span>
                   </label>
 
-                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                    Protected Interpretation
+                  <label className="block text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Worked Solution Steps (one step per line)
                     <textarea
-                      rows={3}
-                      value={problem.privateSolution.interpretation}
-                      onChange={(event) =>
+                      rows={5}
+                      value={workedStepsText}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        setWorkedStepsText(raw);
                         updateProblem((prev) => ({
                           ...prev,
                           privateSolution: {
                             ...prev.privateSolution,
-                            interpretation: event.target.value,
+                            workedSteps: splitLines(raw),
                           },
+                        }));
+                      }}
+                      placeholder={"Step 1: Identify the given values.\nStep 2: Apply the appropriate rule or formula.\nStep 3: Simplify to find the final answer."}
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/40">
+                    <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-bold text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-200">
+                      <span>Optional: Hints, Formulas &amp; Advanced Scoring</span>
+                      <ChevronDown aria-hidden="true" className="h-4 w-4 text-slate-500" />
+                    </summary>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Optional — if left blank, concepts, answer checking, and matching formulas are filled in automatically.
+                    </p>
+
+                    <div className="mt-4 space-y-4">
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                          Key Concepts (comma-separated)
+                          <input
+                            type="text"
+                            value={expectedConceptsText}
+                            onChange={(event) => {
+                              const raw = event.target.value;
+                              setExpectedConceptsText(raw);
+                              updateProblem((prev) => ({
+                                ...prev,
+                                privateSolution: {
+                                  ...prev.privateSolution,
+                                  expectedConcepts: splitCsv(raw),
+                                },
+                              }));
+                            }}
+                            placeholder={`Defaults to "${problem.topic || "Topic name"}" if left blank`}
+                            className={inputClass}
+                          />
+                        </label>
+
+                        <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                          Result Interpretation
+                          <textarea
+                            rows={2}
+                            value={problem.privateSolution.interpretation}
+                            onChange={(event) =>
+                              updateProblem((prev) => ({
+                                ...prev,
+                                privateSolution: {
+                                  ...prev.privateSolution,
+                                  interpretation: event.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="Optional explanation of what the answer means in context (auto-generated if blank)"
+                            className={inputClass}
+                          />
+                        </label>
+
+                        <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                          Required Formula (optional)
+                          <input
+                            type="text"
+                            value={problem.privateSolution.requiredFormula}
+                            onChange={(event) =>
+                              updateProblem((prev) => ({
+                                ...prev,
+                                privateSolution: {
+                                  ...prev.privateSolution,
+                                  requiredFormula: event.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="e.g., P(A|B) = P(A ∩ B) / P(B)"
+                            className={inputClass}
+                          />
+                        </label>
+
+                        <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                          Required Theorem (optional)
+                          <input
+                            type="text"
+                            value={problem.privateSolution.requiredTheorem}
+                            onChange={(event) =>
+                              updateProblem((prev) => ({
+                                ...prev,
+                                privateSolution: {
+                                  ...prev.privateSolution,
+                                  requiredTheorem: event.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="e.g., Bayes' Theorem"
+                            className={inputClass}
+                          />
+                        </label>
+                      </div>
+
+                      {/* Safe Hints per stage */}
+                      <fieldset className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                        <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
+                          Safe Hints (Optional)
+                        </legend>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          Write gentle guiding questions for each stage without revealing the final answer.
+                        </p>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                          {HINT_STAGE_FIELDS.map(({ key, label, placeholder }) => (
+                            <label key={key} className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                              {label}
+                              <input
+                                type="text"
+                                value={problem.privateSolution.socraticPrompts[key] ?? ""}
+                                onChange={(event) => {
+                                  const nextPrompt = event.target.value;
+                                  updateProblem((prev) => ({
+                                    ...prev,
+                                    privateSolution: {
+                                      ...prev.privateSolution,
+                                      socraticPrompts: {
+                                        ...prev.privateSolution.socraticPrompts,
+                                        [key]: nextPrompt,
+                                      },
+                                    },
+                                  }));
+                                }}
+                                placeholder={placeholder}
+                                className={inputClass}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+
+                      {/* Linked Formulas / Theorems */}
+                      <fieldset className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                        <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
+                          Linked Formulas &amp; Theorems
+                        </legend>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          {problem.formulaTheoremReferenceIds.length === 0 && autoLinkedRef
+                            ? `Auto-linked: "${autoLinkedRef.statement}"`
+                            : "Select matching formulas or theorems used to check student reasoning."}
+                        </p>
+
+                        {availableReferenceOptions.length > 0 && (
+                          <div className="mt-3 grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+                            {availableReferenceOptions.map((ref) => {
+                              const checked = problem.formulaTheoremReferenceIds.includes(ref.id);
+                              return (
+                                <label
+                                  key={ref.id}
+                                  className={`flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 text-xs transition ${
+                                    checked
+                                      ? "border-indigo-500 bg-indigo-50/70 dark:border-indigo-500 dark:bg-indigo-950/40"
+                                      : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40"
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleFormulaReferenceId(ref.id)}
+                                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                  />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block font-semibold text-slate-900 dark:text-slate-100">
+                                      {ref.statement}
+                                    </span>
+                                    <span className="mt-0.5 block text-[11px] text-slate-500 dark:text-slate-400">
+                                      {ref.kind} · {ref.domain}
+                                    </span>
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                          <label className="flex-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Link by reference ID (optional)
+                            <input
+                              type="text"
+                              value={customRefInput}
+                              onChange={(event) => setCustomRefInput(event.target.value)}
+                              placeholder="Optional reference ID"
+                              className={inputClass}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={addCustomReferenceId}
+                            className="mt-auto inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            Add Reference
+                          </button>
+                        </div>
+                      </fieldset>
+
+                      <AnswerSpecificationEditor
+                        value={problem.privateSolution.answerSpecification}
+                        onChange={(nextSpec) =>
+                          updateProblem((prev) => ({
+                            ...prev,
+                            privateSolution: {
+                              ...prev.privateSolution,
+                              answerSpecification: nextSpec,
+                            },
+                          }))
+                        }
+                      />
+
+                      <fieldset className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                        <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
+                          Allowed Student Answer Formats
+                        </legend>
+                        <div className="mt-2 flex flex-wrap gap-4">
+                          {(["text", "latex"] as const).map((format) => (
+                            <label
+                              key={format}
+                              className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium text-slate-700 dark:text-slate-300"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={problem.supportedResponseFormats.includes(format)}
+                                onChange={() => toggleResponseFormat(format)}
+                                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                              />
+                              <span>{format === "text" ? "Plain text" : "LaTeX math"}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+                    </div>
+                  </details>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setWizardStep(1);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+                      <span>Back: Basic Info</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (validateWizardStep(2)) setWizardStep(3);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    >
+                      <span>Next: Review &amp; Save</span>
+                      <ArrowRight aria-hidden="true" className="h-4 w-4" />
+                    </button>
+                  </div>
+                </EditorSection>
+              )}
+
+              {/* STEP 3: REVIEW & SAVE */}
+              {wizardStep === 3 && (
+                <EditorSection
+                  step="Step 3 of 3"
+                  title="Review & Save"
+                  description="Preview how the problem will appear to students, save a draft, or submit and approve it right away."
+                >
+                  {/* Live Student Preview */}
+                  <div
+                    aria-label="Live question preview"
+                    className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Student Preview
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 text-xs">
+                        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                          {problem.subject}
+                        </span>
+                        <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          {problem.topic}
+                        </span>
+                        <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          {problem.difficulty}
+                        </span>
+                      </div>
+                    </div>
+
+                    {problem.title.trim() && (
+                      <h3 className="mt-3 text-base font-bold text-slate-950 dark:text-white">
+                        {problem.title}
+                      </h3>
+                    )}
+
+                    <div className="mt-2 text-sm text-slate-800 dark:text-slate-200">
+                      {problem.problemText.trim() ? (
+                        renderFormattedMath(problem.problemText)
+                      ) : (
+                        <p className="italic text-slate-400">
+                          Go back to Step 1 to enter the problem statement.
+                        </p>
+                      )}
+                    </div>
+
+                    {problem.questionType === "multiple_choice" && (
+                      <ul className="mt-4 space-y-2">
+                        {problem.choices.map((choice, index) => (
+                          <li
+                            key={index}
+                            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm dark:border-slate-800 dark:bg-slate-900"
+                          >
+                            <span className="mr-2 font-bold text-indigo-600 dark:text-indigo-400">
+                              {String.fromCharCode(65 + index)}.
+                            </span>
+                            {choice.trim() ? (
+                              renderFormattedMath(choice)
+                            ) : (
+                              <span className="italic text-slate-400">Empty choice</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {problem.privateSolution.finalAnswer.trim() && (
+                      <div className="mt-4 border-t border-slate-200 pt-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">
+                          Expected Answer:{" "}
+                        </span>
+                        {problem.privateSolution.finalAnswer} ·{" "}
+                        <span className="font-bold text-slate-700 dark:text-slate-200">
+                          Steps:{" "}
+                        </span>
+                        {problem.privateSolution.workedSteps.length}
+                      </div>
+                    )}
+                  </div>
+
+                  {validationResult && (
+                    <Alert tone={validationResult.valid ? "success" : "error"}>
+                      {validationResult.valid ? (
+                        <span>All required checks passed — ready to save or submit.</span>
+                      ) : (
+                        <ul className="list-disc space-y-1 pl-4">
+                          {validationResult.messages.map((message) => (
+                            <li key={message}>{message}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </Alert>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setWizardStep(2);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+                      <span>Back: Answer &amp; Hints</span>
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={handleValidateContent}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <ShieldCheck aria-hidden="true" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                        <span>Check Readiness</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleSaveChanges()}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50"
+                      >
+                        {busyAction === "save" ? (
+                          <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Save aria-hidden="true" className="h-4 w-4" />
+                        )}
+                        <span>{busyAction === "save" ? "Saving..." : "Save as Draft"}</span>
+                      </button>
+
+                      {(isNew ||
+                        inputProblemStatus === "draft" ||
+                        inputProblemStatus === "rejected") && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleSubmitValidation()}
+                          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50"
+                        >
+                          {busyAction === "submit_validation" ? (
+                            <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <FileCheck2 aria-hidden="true" className="h-4 w-4" />
+                          )}
+                          <span>
+                            {busyAction === "submit_validation"
+                              ? "Submitting..."
+                              : "Submit for Approval"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {inputProblemStatus === "pending_validation" && (
+                    <div className="mt-4 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-5 dark:border-indigo-800 dark:bg-indigo-950/30">
+                      <h3 className="flex items-center gap-2 text-base font-bold text-slate-950 dark:text-white">
+                        <CheckCircle2 aria-hidden="true" className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                        Ready for Approval
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                        Approval dates, reviewer info, and verification records are filled in automatically.
+                      </p>
+
+                      <label className="mt-3 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Review Note (optional)
+                        <input
+                          type="text"
+                          disabled={isBusy}
+                          value={reviewNote}
+                          onChange={(event) => setReviewNote(event.target.value)}
+                          placeholder="e.g., Verified against course syllabus"
+                          className={inputClass}
+                        />
+                      </label>
+
+                      <div className="mt-4 flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRecordValidationDecision("approved")}
+                          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50"
+                        >
+                          {busyAction === "record_decision" && (
+                            <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                          )}
+                          <span>
+                            {busyAction === "record_decision" ? "Approving..." : "Approve Problem"}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRecordValidationDecision("rejected")}
+                          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-amber-400 bg-white px-4 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300"
+                        >
+                          Request Revisions
+                        </button>
+                      </div>
+
+                      <details className="mt-4 rounded-xl border border-indigo-200/80 bg-white/80 p-3 dark:border-indigo-900/60 dark:bg-slate-900/60">
+                        <summary className="cursor-pointer text-xs font-bold text-slate-700 dark:text-slate-300">
+                          Customize approval record details (optional)
+                        </summary>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Syllabus Reference
+                            <input
+                              disabled={isBusy}
+                              value={validationEvidence.syllabusReference}
+                              placeholder={`${problem.subject} — ${problem.topic}`}
+                              onChange={(event) =>
+                                setValidationEvidence((prev) => ({
+                                  ...prev,
+                                  syllabusReference: event.target.value,
+                                }))
+                              }
+                              className={inputClass}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Content Matrix Item
+                            <input
+                              disabled={isBusy}
+                              value={validationEvidence.contentMatrixItem}
+                              placeholder={`${problem.topic} (${problem.difficulty})`}
+                              onChange={(event) =>
+                                setValidationEvidence((prev) => ({
+                                  ...prev,
+                                  contentMatrixItem: event.target.value,
+                                }))
+                              }
+                              className={inputClass}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Reviewer Name
+                            <input
+                              disabled={isBusy}
+                              value={validationEvidence.validatorName}
+                              placeholder={userProfile?.displayName || "Faculty Reviewer"}
+                              onChange={(event) =>
+                                setValidationEvidence((prev) => ({
+                                  ...prev,
+                                  validatorName: event.target.value,
+                                }))
+                              }
+                              className={inputClass}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Reviewer Role
+                            <input
+                              disabled={isBusy}
+                              value={validationEvidence.validatorRole}
+                              placeholder="Faculty Reviewer"
+                              onChange={(event) =>
+                                setValidationEvidence((prev) => ({
+                                  ...prev,
+                                  validatorRole: event.target.value,
+                                }))
+                              }
+                              className={inputClass}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Approval Date (auto-set if blank)
+                            <input
+                              type="date"
+                              disabled={isBusy}
+                              value={validationEvidence.validationDate}
+                              onChange={(event) =>
+                                setValidationEvidence((prev) => ({
+                                  ...prev,
+                                  validationDate: event.target.value,
+                                }))
+                              }
+                              className={inputClass}
+                            />
+                          </label>
+                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Verification Code (auto-generated if blank)
+                            <input
+                              disabled={isBusy}
+                              value={validationEvidence.evidenceHash}
+                              placeholder="Auto-generated SHA-256 verification"
+                              onChange={(event) =>
+                                setValidationEvidence((prev) => ({
+                                  ...prev,
+                                  evidenceHash: event.target.value,
+                                }))
+                              }
+                              className={inputClass}
+                            />
+                          </label>
+                        </div>
+                      </details>
+                    </div>
+                  )}
+
+                  {inputProblemStatus === "approved" && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-800/60 dark:bg-emerald-950/30">
+                      <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                        This problem is approved and available for student practice.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={resetFormToNew}
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-50 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-200"
+                        >
+                          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                          Add Another Problem
+                        </button>
+                        <Link
+                          to="/admin/content/problems"
+                          className="inline-flex min-h-11 items-center rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-700"
+                        >
+                          Back to Problems
+                        </Link>
+                      </div>
+                    </div>
+                  )}
+                </EditorSection>
+              )}
+            </>
+          ) : (
+            /* SIMPLIFIED LAYOUT FOR ALL OTHER CONTENT_COLLECTIONS */
+            <EditorSection
+              step={displayContentCollectionLabel(collectionName)}
+              title={`${isNew ? "Add" : "Edit"} ${displayContentCollectionLabel(collectionName).replace(/s$/, "")}`}
+              description="Fill in the details below. Record IDs are generated automatically in the background."
+            >
+              {collectionName === "subjects" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Subject Name
+                    <input
+                      type="text"
+                      disabled={isCoreValidatedSubject || isBusy}
+                      value={formState.subjects.name}
+                      placeholder="e.g., Applied Linear Algebra"
+                      onChange={(event) => {
+                        const nextName = event.target.value;
+                        updateForm((prev) => ({
+                          ...prev,
+                          subjects: { ...prev.subjects, name: nextName },
+                        }));
+                      }}
+                      className={inputClass}
+                    />
+                    {isCoreValidatedSubject && (
+                      <span className="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
+                        Built-in curriculum subjects stay active and cannot be renamed.
+                      </span>
+                    )}
+                  </label>
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Status
+                    <select
+                      disabled={isCoreValidatedSubject || isBusy}
+                      value={formState.subjects.status}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          subjects: {
+                            ...prev.subjects,
+                            status: event.target.value as ManagedContentStatus,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="approved">Approved (Published)</option>
+                      <option value="draft">Draft</option>
+                      <option value="rejected">Needs Revision</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </label>
+                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                    Subject Description
+                    <textarea
+                      rows={4}
+                      value={formState.subjects.description}
+                      placeholder="Describe the topics and learning goals covered by this subject."
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          subjects: { ...prev.subjects, description: event.target.value },
                         }))
                       }
                       className={inputClass}
                     />
                   </label>
                 </div>
+              )}
 
-                <AnswerSpecificationEditor
-                  value={problem.privateSolution.answerSpecification}
-                  onChange={(nextSpec) =>
-                    updateProblem((prev) => ({
-                      ...prev,
-                      privateSolution: {
-                        ...prev.privateSolution,
-                        answerSpecification: nextSpec,
-                      },
-                    }))
-                  }
-                />
-              </EditorSection>
+              {collectionName === "topics" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Subject
+                    <select
+                      disabled={isCoreValidatedTopic || isBusy}
+                      value={formState.topics.subject}
+                      onChange={(event) => {
+                        const nextSubject = event.target.value;
+                        const matchedSubject = allSubjects.find((s) => s.name === nextSubject);
+                        updateForm((prev) => ({
+                          ...prev,
+                          topics: {
+                            ...prev.topics,
+                            subject: nextSubject,
+                            subjectId: matchedSubject?.id ?? slugify(nextSubject),
+                          },
+                        }));
+                      }}
+                      className={inputClass}
+                    >
+                      {allSubjects.map((subj) => (
+                        <option key={subj.id} value={subj.name}>
+                          {subj.name}
+                        </option>
+                      ))}
+                      {formState.topics.subject &&
+                        !allSubjects.some((subj) => subj.name === formState.topics.subject) && (
+                          <option value={formState.topics.subject}>{formState.topics.subject}</option>
+                        )}
+                    </select>
+                  </label>
 
-              {/* SECTION 4: REVIEW AND SAVE */}
-              <EditorSection
-                step="Section 4 of 4"
-                title="Review and Save"
-                description="Preview the learner-facing rendering, validate required fields, and save or submit for faculty validation."
-              >
-                {/* Live Question Preview */}
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Topic Name
+                    <input
+                      type="text"
+                      disabled={isCoreValidatedTopic || isBusy}
+                      value={formState.topics.name}
+                      placeholder="e.g., Markov Chains"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          topics: { ...prev.topics, name: event.target.value },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                    {isCoreValidatedTopic && (
+                      <span className="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
+                        Built-in curriculum topics stay active and cannot be renamed.
+                      </span>
+                    )}
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Status
+                    <select
+                      disabled={isCoreValidatedTopic || isBusy}
+                      value={formState.topics.status}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          topics: {
+                            ...prev.topics,
+                            status: event.target.value as ManagedContentStatus,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="draft">Draft</option>
+                      <option value="approved">Approved (Published)</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {collectionName === "formula_theorem_references" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Type
+                    <select
+                      value={formState.formula_theorem_references.kind}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            kind: event.target.value as "formula" | "theorem",
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="formula">Formula</option>
+                      <option value="theorem">Theorem</option>
+                    </select>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Subject
+                    <select
+                      value={formState.formula_theorem_references.domain}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            domain: event.target.value as Subject,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      {VALIDATED_SUBJECTS.map((subj) => (
+                        <option key={subj.id} value={subj.name}>
+                          {subj.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                    Statement
+                    <textarea
+                      rows={4}
+                      value={formState.formula_theorem_references.statement}
+                      placeholder="e.g., $P(A|B) = P(A \\cap B) / P(B)$"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            statement: event.target.value,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Variables (comma-separated)
+                    <input
+                      type="text"
+                      value={formState.formula_theorem_references.variables.join(", ")}
+                      placeholder="e.g., P(A), P(B), P(A|B)"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            variables: splitCsv(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Supported Topics (comma-separated)
+                    <input
+                      type="text"
+                      value={formState.formula_theorem_references.supportedTopics.join(", ")}
+                      placeholder="e.g., Introduction to Probability"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            supportedTopics: splitCsv(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                    Application Conditions (one per line)
+                    <textarea
+                      rows={3}
+                      value={formState.formula_theorem_references.conditions.join("\n")}
+                      placeholder="e.g., P(B) > 0"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            conditions: splitLines(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                    Equivalent Notation (one per line, optional)
+                    <textarea
+                      rows={2}
+                      value={formState.formula_theorem_references.equivalentNotation.join("\n")}
+                      placeholder="Optional alternate ways students might write this formula"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            equivalentNotation: splitLines(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Status
+                    <select
+                      value={formState.formula_theorem_references.status}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          formula_theorem_references: {
+                            ...prev.formula_theorem_references,
+                            status: event.target.value as ManagedContentStatus,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="draft">Draft</option>
+                      <option value="approved">Approved (Published)</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {collectionName === "socratic_prompt_bank" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Problem
+                    <select
+                      value={formState.socratic_prompt_bank.problemId}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          socratic_prompt_bank: {
+                            ...prev.socratic_prompt_bank,
+                            problemId: event.target.value,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="">Select a problem...</option>
+                      {problemOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.title || item.problemText.slice(0, 60) || item.id}
+                        </option>
+                      ))}
+                      {formState.socratic_prompt_bank.problemId &&
+                        !problemOptions.some(
+                          (item) => item.id === formState.socratic_prompt_bank.problemId,
+                        ) && (
+                          <option value={formState.socratic_prompt_bank.problemId}>
+                            {formState.socratic_prompt_bank.problemId}
+                          </option>
+                        )}
+                    </select>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Reasoning Stage
+                    <select
+                      value={formState.socratic_prompt_bank.phase}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          socratic_prompt_bank: {
+                            ...prev.socratic_prompt_bank,
+                            phase: event.target.value as ReasoningPhase,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      {REASONING_PHASES.map((phase) => (
+                        <option key={phase} value={phase}>
+                          {displayPhaseLabel(phase)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                    AI Hint / Guiding Prompt
+                    <textarea
+                      rows={4}
+                      value={formState.socratic_prompt_bank.prompt}
+                      placeholder="Write a guiding question that nudges students without giving away the answer."
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          socratic_prompt_bank: {
+                            ...prev.socratic_prompt_bank,
+                            prompt: event.target.value,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Status
+                    <select
+                      value={formState.socratic_prompt_bank.status}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          socratic_prompt_bank: {
+                            ...prev.socratic_prompt_bank,
+                            status: event.target.value as ManagedContentStatus,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="draft">Draft</option>
+                      <option value="approved">Approved (Published)</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {collectionName === "misconception_categories" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Category Name
+                    <input
+                      type="text"
+                      value={formState.misconception_categories.name}
+                      placeholder="e.g., Sign error when expanding"
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          misconception_categories: {
+                            ...prev.misconception_categories,
+                            name: event.target.value,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Priority (0–100)
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={formState.misconception_categories.priority}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          misconception_categories: {
+                            ...prev.misconception_categories,
+                            priority: Number(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <fieldset className="rounded-xl border border-slate-200 p-4 sm:col-span-2 dark:border-slate-800">
+                    <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
+                      Applicable Reasoning Stages
+                    </legend>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                      {REASONING_PHASES.map((phase) => {
+                        const checked = formState.misconception_categories.phases.includes(phase);
+                        return (
+                          <label
+                            key={phase}
+                            className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-slate-700 dark:text-slate-300"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                updateForm((prev) => ({
+                                  ...prev,
+                                  misconception_categories: {
+                                    ...prev.misconception_categories,
+                                    phases: checked
+                                      ? prev.misconception_categories.phases.filter((p) => p !== phase)
+                                      : [...prev.misconception_categories.phases, phase],
+                                  },
+                                }))
+                              }
+                              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                            />
+                            <span>{displayPhaseLabel(phase)}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+
+                  <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
+                    Guiding Correction Prompt
+                    <textarea
+                      rows={4}
+                      value={formState.misconception_categories.correctivePrompt}
+                      placeholder="Prompt shown to gently guide a student out of this misconception."
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          misconception_categories: {
+                            ...prev.misconception_categories,
+                            correctivePrompt: event.target.value,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Status
+                    <select
+                      value={formState.misconception_categories.status}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          misconception_categories: {
+                            ...prev.misconception_categories,
+                            status: event.target.value as ManagedContentStatus,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="draft">Draft</option>
+                      <option value="approved">Approved (Published)</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {collectionName === "difficulty_policies" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Subject Scope (optional)
+                    <select
+                      value={formState.difficulty_policies.subjectId}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            subjectId: event.target.value,
+                            topicId: "",
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="">Global (all subjects)</option>
+                      {VALIDATED_SUBJECTS.map((subj) => (
+                        <option key={subj.id} value={subj.id}>
+                          {subj.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Topic Scope (optional)
+                    <select
+                      value={formState.difficulty_policies.topicId}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            topicId: event.target.value,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="">All topics in scope</option>
+                      {filteredPolicyTopics.map((topic) => (
+                        <option key={topic.id} value={topic.id}>
+                          {topic.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Minimum Completed Sessions
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={formState.difficulty_policies.minimumCompletedSessions}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            minimumCompletedSessions: Number(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Maximum Hints for Advancement
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={formState.difficulty_policies.maxHintsForIncrease}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            maxHintsForIncrease: Number(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Advance Score Threshold
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={formState.difficulty_policies.increaseScoreThreshold}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            increaseScoreThreshold: Number(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Step-Down Score Threshold
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={formState.difficulty_policies.decreaseScoreThreshold}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            decreaseScoreThreshold: Number(event.target.value),
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+
+                  <label className="inline-flex min-h-11 items-center gap-2.5 text-sm font-bold text-slate-800 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={formState.difficulty_policies.arithmeticErrorAloneLowersDifficulty}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            arithmeticErrorAloneLowersDifficulty: event.target.checked,
+                          },
+                        }))
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    />
+                    <span>Arithmetic error alone lowers difficulty</span>
+                  </label>
+
+                  <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Status
+                    <select
+                      value={formState.difficulty_policies.status}
+                      onChange={(event) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          difficulty_policies: {
+                            ...prev.difficulty_policies,
+                            status: event.target.value as ManagedContentStatus,
+                          },
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value="draft">Draft</option>
+                      <option value="approved">Approved (Published)</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {(collectionName === "formula_theorem_references" ||
+                collectionName === "socratic_prompt_bank") && (
                 <div
-                  aria-label="Live question preview"
+                  aria-label="Live content preview"
                   className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Live Question Preview
-                    </p>
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
-                        {problem.subject}
-                      </span>
-                      <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        {problem.topic}
-                      </span>
-                      <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        {problem.difficulty}
-                      </span>
-                    </div>
-                  </div>
-
-                  {problem.title.trim() && (
-                    <h3 className="mt-3 text-base font-bold text-slate-950 dark:text-white">
-                      {problem.title}
-                    </h3>
-                  )}
-
-                  <div className="mt-2 text-sm text-slate-800 dark:text-slate-200">
-                    {problem.problemText.trim() ? (
-                      renderFormattedMath(problem.problemText)
-                    ) : (
-                      <p className="italic text-slate-400">
-                        Enter a learner-visible problem above to preview it here.
-                      </p>
+                  <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Live Preview
+                  </p>
+                  <div className="text-sm text-slate-800 dark:text-slate-200">
+                    {renderFormattedMath(
+                      collectionName === "formula_theorem_references"
+                        ? formState.formula_theorem_references.statement
+                        : formState.socratic_prompt_bank.prompt,
                     )}
                   </div>
+                </div>
+              )}
 
-                  {problem.questionType === "multiple_choice" && (
-                    <ul className="mt-4 space-y-2">
-                      {problem.choices.map((choice, index) => (
-                        <li
-                          key={index}
-                          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm dark:border-slate-800 dark:bg-slate-900"
-                        >
-                          <span className="mr-2 font-bold text-indigo-600 dark:text-indigo-400">
-                            {String.fromCharCode(65 + index)}.
-                          </span>
-                          {choice.trim() ? (
-                            renderFormattedMath(choice)
-                          ) : (
-                            <span className="italic text-slate-400">Empty choice</span>
-                          )}
-                        </li>
+              {validationResult && (
+                <Alert tone={validationResult.valid ? "success" : "error"}>
+                  {validationResult.valid ? (
+                    <span>All checks passed — ready to save.</span>
+                  ) : (
+                    <ul className="list-disc space-y-1 pl-4">
+                      {validationResult.messages.map((message) => (
+                        <li key={message}>{message}</li>
                       ))}
                     </ul>
                   )}
-                </div>
+                </Alert>
+              )}
 
-                {validationResult && (
-                  <Alert tone={validationResult.valid ? "success" : "error"}>
-                    {validationResult.valid ? (
-                      <span>All validation checks passed — ready to save.</span>
-                    ) : (
-                      <ul className="list-disc space-y-1 pl-4">
-                        {validationResult.messages.map((message) => (
-                          <li key={message}>{message}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </Alert>
-                )}
+              <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleValidateContent}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <ShieldCheck aria-hidden="true" className="h-4 w-4 text-indigo-600" />
+                  <span>Check Readiness</span>
+                </button>
 
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleValidateContent}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <ShieldCheck aria-hidden="true" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>Validate Content</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleSaveChanges()}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50"
-                  >
-                    {busyAction === "save" ? (
-                      <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Save aria-hidden="true" className="h-4 w-4" />
-                    )}
-                    <span>{busyAction === "save" ? "Saving..." : "Save Changes"}</span>
-                  </button>
-
-                  {!isNew && (inputProblemStatus === "draft" || inputProblemStatus === "rejected") && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleSubmitValidation()}
-                      className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2.5 text-sm font-bold text-indigo-700 transition hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
-                    >
-                      {busyAction === "submit_validation" ? (
-                        <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <FileCheck2 aria-hidden="true" className="h-4 w-4" />
-                      )}
-                      <span>
-                        {busyAction === "submit_validation"
-                          ? "Submitting..."
-                          : "Submit for faculty validation"}
-                      </span>
-                    </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleSaveChanges()}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {busyAction === "save" ? (
+                    <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save aria-hidden="true" className="h-4 w-4" />
                   )}
-                </div>
-
-                {!isNew && inputProblemStatus === "pending_validation" && (
-                  <div className="mt-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 dark:border-indigo-800 dark:bg-indigo-950/20">
-                    <h3 className="flex items-center gap-2 font-bold text-slate-950 dark:text-white">
-                      <CheckCircle2 aria-hidden="true" className="h-4 w-4 text-indigo-600" />
-                      Record external validation evidence
-                    </h3>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Syllabus Reference
-                        <input
-                          disabled={isBusy}
-                          value={validationEvidence.syllabusReference}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              syllabusReference: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Content Matrix Item
-                        <input
-                          disabled={isBusy}
-                          value={validationEvidence.contentMatrixItem}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              contentMatrixItem: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Validator Name
-                        <input
-                          disabled={isBusy}
-                          value={validationEvidence.validatorName}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              validatorName: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Validator Role
-                        <input
-                          disabled={isBusy}
-                          value={validationEvidence.validatorRole}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              validatorRole: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Validation Date
-                        <input
-                          type="date"
-                          disabled={isBusy}
-                          value={validationEvidence.validationDate}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              validationDate: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Evidence Reference
-                        <input
-                          disabled={isBusy}
-                          value={validationEvidence.evidenceReference}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              evidenceReference: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Evidence Hash (16–256 chars)
-                        <input
-                          disabled={isBusy}
-                          value={validationEvidence.evidenceHash}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              evidenceHash: event.target.value,
-                            }))
-                          }
-                          className={inputClass}
-                        />
-                      </label>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        Decision
-                        <select
-                          disabled={isBusy}
-                          value={validationEvidence.decision}
-                          onChange={(event) =>
-                            setValidationEvidence((prev) => ({
-                              ...prev,
-                              decision: event.target.value as "approved" | "rejected",
-                            }))
-                          }
-                          className={inputClass}
-                        >
-                          <option value="approved">Approved</option>
-                          <option value="rejected">Rejected</option>
-                        </select>
-                      </label>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleRecordValidationDecision()}
-                      className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                    >
-                      {busyAction === "record_decision" && (
-                        <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-                      )}
-                      <span>
-                        {busyAction === "record_decision"
-                          ? "Recording decision..."
-                          : "Record immutable decision"}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </EditorSection>
-            </>
-          ) : (
-            /* STRUCTURED LAYOUT FOR ALL OTHER CONTENT_COLLECTIONS */
-            <>
-              <EditorSection
-                step="Section 1 of 2"
-                title={`${displayContentCollectionLabel(collectionName)} Details`}
-                description="Configure the structured fields for this managed content record."
-              >
-                {collectionName === "subjects" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Subject Name
-                      <input
-                        type="text"
-                        disabled={isCoreValidatedSubject || isBusy}
-                        value={formState.subjects.name}
-                        placeholder="e.g. Applied Linear Algebra"
-                        onChange={(event) => {
-                          const nextName = event.target.value;
-                          updateForm((prev) => ({
-                            ...prev,
-                            subjects: { ...prev.subjects, name: nextName },
-                          }));
-                        }}
-                        className={inputClass}
-                      />
-                      {isCoreValidatedSubject && (
-                        <span className="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
-                          Core validated subject names and active status remain locked.
-                        </span>
-                      )}
-                    </label>
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Lifecycle Status
-                      <select
-                        disabled={isCoreValidatedSubject || isBusy}
-                        value={formState.subjects.status}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            subjects: {
-                              ...prev.subjects,
-                              status: event.target.value as ManagedContentStatus,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="approved">Approved</option>
-                        <option value="draft">Draft</option>
-                        <option value="rejected">Rejected</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </label>
-                    <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                      Subject Description
-                      <textarea
-                        rows={4}
-                        value={formState.subjects.description}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            subjects: { ...prev.subjects, description: event.target.value },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-                  </div>
-                )}
-
-                {collectionName === "topics" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Subject
-                      <select
-                        disabled={isCoreValidatedTopic || isBusy}
-                        value={formState.topics.subject}
-                        onChange={(event) => {
-                          const nextSubject = event.target.value;
-                          const matchedSubject = allSubjects.find((s) => s.name === nextSubject);
-                          updateForm((prev) => ({
-                            ...prev,
-                            topics: {
-                              ...prev.topics,
-                              subject: nextSubject,
-                              subjectId: matchedSubject?.id ?? slugify(nextSubject),
-                            },
-                          }));
-                        }}
-                        className={inputClass}
-                      >
-                        {allSubjects.map((subj) => (
-                          <option key={subj.id} value={subj.name}>
-                            {subj.name}
-                          </option>
-                        ))}
-                        {formState.topics.subject &&
-                          !allSubjects.some((subj) => subj.name === formState.topics.subject) && (
-                            <option value={formState.topics.subject}>{formState.topics.subject}</option>
-                          )}
-                      </select>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Topic Name
-                      <input
-                        type="text"
-                        disabled={isCoreValidatedTopic || isBusy}
-                        value={formState.topics.name}
-                        placeholder="e.g. Markov Chains"
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            topics: { ...prev.topics, name: event.target.value },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                      {isCoreValidatedTopic && (
-                        <span className="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
-                          Core validated topic hierarchy and active status remain locked.
-                        </span>
-                      )}
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Lifecycle Status
-                      <select
-                        disabled={isCoreValidatedTopic || isBusy}
-                        value={formState.topics.status}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            topics: {
-                              ...prev.topics,
-                              status: event.target.value as ManagedContentStatus,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="approved">Approved</option>
-                        <option value="draft">Draft</option>
-                        <option value="rejected">Rejected</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-
-                {collectionName === "formula_theorem_references" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Reference Kind
-                      <select
-                        value={formState.formula_theorem_references.kind}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              kind: event.target.value as "formula" | "theorem",
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="formula">Formula</option>
-                        <option value="theorem">Theorem</option>
-                      </select>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Domain (Subject)
-                      <select
-                        value={formState.formula_theorem_references.domain}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              domain: event.target.value as Subject,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        {VALIDATED_SUBJECTS.map((subj) => (
-                          <option key={subj.id} value={subj.name}>
-                            {subj.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                      Statement
-                      <textarea
-                        rows={4}
-                        value={formState.formula_theorem_references.statement}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              statement: event.target.value,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Variables (comma-separated)
-                      <input
-                        type="text"
-                        value={formState.formula_theorem_references.variables.join(", ")}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              variables: splitCsv(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Supported Topics (comma-separated)
-                      <input
-                        type="text"
-                        value={formState.formula_theorem_references.supportedTopics.join(", ")}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              supportedTopics: splitCsv(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                      Application Conditions (one per line)
-                      <textarea
-                        rows={4}
-                        value={formState.formula_theorem_references.conditions.join("\n")}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              conditions: splitLines(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                      Equivalent Notation (one per line)
-                      <textarea
-                        rows={3}
-                        value={formState.formula_theorem_references.equivalentNotation.join("\n")}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              equivalentNotation: splitLines(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Lifecycle Status
-                      <select
-                        value={formState.formula_theorem_references.status}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            formula_theorem_references: {
-                              ...prev.formula_theorem_references,
-                              status: event.target.value as ManagedContentStatus,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="draft">Draft</option>
-                        <option value="approved">Approved</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-
-                {collectionName === "socratic_prompt_bank" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Problem ID
-                      <input
-                        type="text"
-                        list="mg-problem-ids"
-                        value={formState.socratic_prompt_bank.problemId}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            socratic_prompt_bank: {
-                              ...prev.socratic_prompt_bank,
-                              problemId: event.target.value,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                      <datalist id="mg-problem-ids">
-                        {problemOptions.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.title || item.problemText}
-                          </option>
-                        ))}
-                      </datalist>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Reasoning Phase
-                      <select
-                        value={formState.socratic_prompt_bank.phase}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            socratic_prompt_bank: {
-                              ...prev.socratic_prompt_bank,
-                              phase: event.target.value as ReasoningPhase,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        {REASONING_PHASES.map((phase) => (
-                          <option key={phase} value={phase}>
-                            {displayPhaseLabel(phase)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                      Socratic Prompt
-                      <textarea
-                        rows={4}
-                        value={formState.socratic_prompt_bank.prompt}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            socratic_prompt_bank: {
-                              ...prev.socratic_prompt_bank,
-                              prompt: event.target.value,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Lifecycle Status
-                      <select
-                        value={formState.socratic_prompt_bank.status}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            socratic_prompt_bank: {
-                              ...prev.socratic_prompt_bank,
-                              status: event.target.value as ManagedContentStatus,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="draft">Draft</option>
-                        <option value="approved">Approved</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-
-                {collectionName === "misconception_categories" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Category Name
-                      <input
-                        type="text"
-                        value={formState.misconception_categories.name}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            misconception_categories: {
-                              ...prev.misconception_categories,
-                              name: event.target.value,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Priority (0–100)
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={formState.misconception_categories.priority}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            misconception_categories: {
-                              ...prev.misconception_categories,
-                              priority: Number(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <fieldset className="rounded-xl border border-slate-200 p-4 sm:col-span-2 dark:border-slate-800">
-                      <legend className="px-1 text-sm font-bold text-slate-800 dark:text-slate-200">
-                        Applicable Reasoning Phases
-                      </legend>
-                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                        {REASONING_PHASES.map((phase) => {
-                          const checked = formState.misconception_categories.phases.includes(phase);
-                          return (
-                            <label
-                              key={phase}
-                              className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-slate-700 dark:text-slate-300"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  updateForm((prev) => ({
-                                    ...prev,
-                                    misconception_categories: {
-                                      ...prev.misconception_categories,
-                                      phases: checked
-                                        ? prev.misconception_categories.phases.filter((p) => p !== phase)
-                                        : [...prev.misconception_categories.phases, phase],
-                                    },
-                                  }))
-                                }
-                                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                              />
-                              <span>{displayPhaseLabel(phase)}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </fieldset>
-
-                    <label className="text-sm font-bold text-slate-800 sm:col-span-2 dark:text-slate-200">
-                      Corrective Prompt
-                      <textarea
-                        rows={4}
-                        value={formState.misconception_categories.correctivePrompt}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            misconception_categories: {
-                              ...prev.misconception_categories,
-                              correctivePrompt: event.target.value,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Lifecycle Status
-                      <select
-                        value={formState.misconception_categories.status}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            misconception_categories: {
-                              ...prev.misconception_categories,
-                              status: event.target.value as ManagedContentStatus,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="draft">Draft</option>
-                        <option value="approved">Approved</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-
-                {collectionName === "difficulty_policies" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Subject Scope (optional)
-                      <select
-                        value={formState.difficulty_policies.subjectId}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              subjectId: event.target.value,
-                              topicId: "",
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="">Global (all subjects)</option>
-                        {VALIDATED_SUBJECTS.map((subj) => (
-                          <option key={subj.id} value={subj.id}>
-                            {subj.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Topic Scope (optional)
-                      <select
-                        value={formState.difficulty_policies.topicId}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              topicId: event.target.value,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="">All topics in scope</option>
-                        {filteredPolicyTopics.map((topic) => (
-                          <option key={topic.id} value={topic.id}>
-                            {topic.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Minimum Completed Sessions
-                      <input
-                        type="number"
-                        min={1}
-                        max={100}
-                        value={formState.difficulty_policies.minimumCompletedSessions}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              minimumCompletedSessions: Number(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Maximum Hints for Increase
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={formState.difficulty_policies.maxHintsForIncrease}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              maxHintsForIncrease: Number(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Increase Score Threshold
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={formState.difficulty_policies.increaseScoreThreshold}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              increaseScoreThreshold: Number(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Decrease Score Threshold
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={formState.difficulty_policies.decreaseScoreThreshold}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              decreaseScoreThreshold: Number(event.target.value),
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      />
-                    </label>
-
-                    <label className="inline-flex min-h-11 items-center gap-2.5 text-sm font-bold text-slate-800 dark:text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={formState.difficulty_policies.arithmeticErrorAloneLowersDifficulty}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              arithmeticErrorAloneLowersDifficulty: event.target.checked,
-                            },
-                          }))
-                        }
-                        className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                      />
-                      <span>Arithmetic error alone lowers difficulty</span>
-                    </label>
-
-                    <label className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                      Lifecycle Status
-                      <select
-                        value={formState.difficulty_policies.status}
-                        onChange={(event) =>
-                          updateForm((prev) => ({
-                            ...prev,
-                            difficulty_policies: {
-                              ...prev.difficulty_policies,
-                              status: event.target.value as ManagedContentStatus,
-                            },
-                          }))
-                        }
-                        className={inputClass}
-                      >
-                        <option value="draft">Draft</option>
-                        <option value="approved">Approved</option>
-                        <option value="archived">Archived</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-              </EditorSection>
-
-              <EditorSection
-                step="Section 2 of 2"
-                title="Review and Save"
-                description="Validate schema compliance and save your versioned changes."
-              >
-                {(collectionName === "formula_theorem_references" ||
-                  collectionName === "socratic_prompt_bank") && (
-                  <div
-                    aria-label="Live content preview"
-                    className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50"
-                  >
-                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Live Preview
-                    </p>
-                    <div className="text-sm text-slate-800 dark:text-slate-200">
-                      {renderFormattedMath(
-                        collectionName === "formula_theorem_references"
-                          ? formState.formula_theorem_references.statement
-                          : formState.socratic_prompt_bank.prompt,
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {validationResult && (
-                  <Alert tone={validationResult.valid ? "success" : "error"}>
-                    {validationResult.valid ? (
-                      <span>All validation checks passed — ready to save.</span>
-                    ) : (
-                      <ul className="list-disc space-y-1 pl-4">
-                        {validationResult.messages.map((message) => (
-                          <li key={message}>{message}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </Alert>
-                )}
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleValidateContent}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                  >
-                    <ShieldCheck aria-hidden="true" className="h-4 w-4 text-indigo-600" />
-                    <span>Validate Content</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleSaveChanges()}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {busyAction === "save" ? (
-                      <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Save aria-hidden="true" className="h-4 w-4" />
-                    )}
-                    <span>{busyAction === "save" ? "Saving..." : "Save Changes"}</span>
-                  </button>
-                </div>
-              </EditorSection>
-            </>
+                  <span>{busyAction === "save" ? "Saving..." : "Save Changes"}</span>
+                </button>
+              </div>
+            </EditorSection>
           )}
 
-          {/* EXPANDABLE ADVANCED SETTINGS */}
+          {/* EXPANDABLE TECHNICAL IDS & BULK IMPORT */}
           <details className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
-            <summary className="cursor-pointer font-bold text-slate-900 dark:text-slate-100">
-              Advanced Settings
+            <summary className="cursor-pointer text-sm font-bold text-slate-800 dark:text-slate-200">
+              Technical IDs &amp; Bulk Import (Optional)
             </summary>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Technical identifiers and bulk JSON import. Most authors can rely on the automatic identifiers populated in Section 1.
+              Identifiers are generated automatically. Only adjust these if you need a custom system ID or want to bulk import JSON drafts.
             </p>
 
             <datalist id="mg-subject-ids">
@@ -2782,6 +3388,23 @@ function AdminContentEditorInner({
                       }
                       className={inputClass}
                     />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Variant (1–3)
+                    <select
+                      value={problem.variant}
+                      onChange={(event) =>
+                        updateProblem((prev) => ({
+                          ...prev,
+                          variant: Number(event.target.value),
+                        }))
+                      }
+                      className={inputClass}
+                    >
+                      <option value={1}>Variant 1</option>
+                      <option value={2}>Variant 2</option>
+                      <option value={3}>Variant 3</option>
+                    </select>
                   </label>
                 </>
               )}

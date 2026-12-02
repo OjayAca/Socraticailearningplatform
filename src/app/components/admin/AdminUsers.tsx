@@ -6,14 +6,18 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   CheckCircle2,
   Eye,
+  Info,
+  Loader2,
   Mail,
   MoreVertical,
+  RefreshCw,
   ShieldAlert,
   UserCheck,
   UserX,
   X,
 } from "lucide-react";
 import { collection, getDocs, type DocumentData } from "firebase/firestore";
+import { toast } from "sonner";
 import { accountActions, type AccountAction } from "@/lib/account-transitions";
 import { db } from "@/lib/firebase";
 import {
@@ -21,11 +25,9 @@ import {
   adminSyncEmailVerification,
 } from "@/lib/secure-api";
 import { Alert } from "../ui/alert";
-import { ConfirmDialog } from "../ui/confirm-dialog";
 import { ListRowSkeleton } from "../ui/skeleton";
 import { AdminShell } from "./AdminShell";
 import {
-  Action,
   AdminFilterPill,
   AdminPagination,
   AdminSearchInput,
@@ -44,6 +46,15 @@ const USERS_PAGE_SIZE = 10;
 
 const STATUS_FILTERS = ["all", "active", "suspended", "deactivated"] as const;
 const ROLE_FILTERS = ["all", "student", "admin"] as const;
+
+const DEFAULT_ACCOUNT_REASON = "Administrative account update";
+
+const ACCOUNT_REASON_CHIPS = [
+  "End of term",
+  "Student requested pause",
+  "Academic policy review",
+  "Duplicate account",
+] as const;
 
 type StatusFilter = (typeof STATUS_FILTERS)[number];
 type RoleFilter = (typeof ROLE_FILTERS)[number];
@@ -456,7 +467,9 @@ export function SecureAdminUsers() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
   const [page, setPage] = useState(1);
-  const [reason, setReason] = useState("Authorized capstone account administration");
+  const [modalReason, setModalReason] = useState(DEFAULT_ACCOUNT_REASON);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowRef = useRef<HTMLDivElement | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -465,6 +478,24 @@ export function SecureAdminUsers() {
   const [syncingVerification, setSyncingVerification] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAccountAction | null>(null);
   const [profileUser, setProfileUser] = useState<AdminUserRecord | null>(null);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    function handleOutside(event: PointerEvent) {
+      if (!overflowRef.current?.contains(event.target as Node)) {
+        setOverflowOpen(false);
+      }
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOverflowOpen(false);
+    }
+    document.addEventListener("pointerdown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [overflowOpen]);
 
   const load = useCallback(async () => {
     if (!db) return;
@@ -506,6 +537,7 @@ export function SecureAdminUsers() {
 
   async function syncVerification() {
     if (syncingVerification || loading) return;
+    setOverflowOpen(false);
     setSyncingVerification(true);
     setStatusMessage(null);
     setActionError(null);
@@ -514,27 +546,39 @@ export function SecureAdminUsers() {
       await load();
       const missingSuffix =
         summary.missingInAuth > 0 ? `, ${summary.missingInAuth} not found in Auth` : "";
-      setStatusMessage(
-        `Synced verification for ${summary.checked} accounts (${summary.updated} updated, ${summary.verified} verified, ${summary.unverified} unverified${missingSuffix}).`,
-      );
+      const message = `Checked ${summary.checked} accounts (${summary.updated} updated, ${summary.verified} verified, ${summary.unverified} unverified${missingSuffix}).`;
+      setStatusMessage(message);
+      toast.success(message);
     } catch (cause) {
-      setActionError(errorMessage(cause, "Account verification sync failed."));
+      const message = errorMessage(cause, "Account verification sync failed.");
+      setActionError(message);
+      toast.error(message);
     } finally {
       setSyncingVerification(false);
     }
   }
 
-  async function act(userId: string, action: AccountAction) {
+  async function act(userId: string, action: AccountAction, actionReason: string) {
     if (busyUserKey) return;
     setBusyUserKey(`${userId}:${action}`);
     setStatusMessage(null);
     setActionError(null);
     try {
-      await adminManageUser({ userId, action, reason });
-      setStatusMessage(`Account action '${action}' completed.`);
+      await adminManageUser({ userId, action, reason: actionReason.trim() });
+      const label =
+        action === "activate"
+          ? "reactivated"
+          : action === "suspend"
+            ? "suspended"
+            : "deactivated";
+      const message = `Account ${label}.`;
+      setStatusMessage(message);
+      toast.success(message);
       await load();
     } catch (cause) {
-      setActionError(errorMessage(cause, "User action failed."));
+      const message = errorMessage(cause, "User action failed.");
+      setActionError(message);
+      toast.error(message);
     } finally {
       setBusyUserKey(null);
       setPendingAction(null);
@@ -543,9 +587,10 @@ export function SecureAdminUsers() {
 
   function handleMenuAccountAction(user: AdminUserRecord, action: AccountAction) {
     if (action === "activate") {
-      void act(user.id, action);
+      void act(user.id, action, "Account reactivated by educator");
       return;
     }
+    setModalReason(DEFAULT_ACCOUNT_REASON);
     setPendingAction({
       userId: user.id,
       displayName: getUserDisplayLabel(user),
@@ -556,8 +601,8 @@ export function SecureAdminUsers() {
   return (
     <AdminShell active="users">
       <PageTitle
-        title="User Account Management"
-        description="Search learner profiles and manage application access. Use Firebase Console for privileged Authentication operations."
+        title="User Accounts"
+        description="Search student and admin accounts and manage platform access."
       />
 
       {error && (
@@ -590,98 +635,142 @@ export function SecureAdminUsers() {
         </Alert>
       )}
 
-      <div className="mt-6 grid gap-3 md:grid-cols-2">
-        <AdminSearchInput
-          value={search}
-          onChange={(nextValue) => {
-            setSearch(nextValue);
-            setPage(1);
-          }}
-          placeholder="Search name, email, student number, course, year, or section"
-          ariaLabel="Search users"
-          clearAriaLabel="Clear user search"
-        />
-        <div>
-          <input
-            value={reason}
-            aria-label="Account action audit reason"
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="Required audit reason"
-            className="min-h-11 w-full rounded-xl border border-slate-200 bg-white p-3 text-base text-slate-950 shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 sm:text-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+      <div className="mt-6 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center">
+          <AdminSearchInput
+            value={search}
+            onChange={(nextValue) => {
+              setSearch(nextValue);
+              setPage(1);
+            }}
+            placeholder="Search by name, email, student number, or section"
+            ariaLabel="Search users"
+            clearAriaLabel="Clear user search"
+            className="flex-1"
           />
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Minimum 4 characters required for account actions ({reason.trim().length}/4).
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Status filter"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value as StatusFilter);
+                setPage(1);
+              }}
+              className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm capitalize text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              {STATUS_FILTERS.map((status) => (
+                <option key={status} value={status}>
+                  {status === "all" ? "All statuses" : status}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Role filter"
+              value={roleFilter}
+              onChange={(event) => {
+                setRoleFilter(event.target.value as RoleFilter);
+                setPage(1);
+              }}
+              className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm capitalize text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              {ROLE_FILTERS.map((role) => (
+                <option key={role} value={role}>
+                  {role === "all" ? "All roles" : role}
+                </option>
+              ))}
+            </select>
+
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setStatusFilter("all");
+                  setRoleFilter("all");
+                  setPage(1);
+                }}
+                className="min-h-11 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Clear filters
+              </button>
+            )}
+
+            <div ref={overflowRef} className="relative">
+              <button
+                type="button"
+                aria-label="More user actions"
+                aria-haspopup="menu"
+                aria-expanded={overflowOpen}
+                onClick={() => setOverflowOpen((prev) => !prev)}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                {syncingVerification ? (
+                  <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                ) : (
+                  <MoreVertical aria-hidden="true" className="h-4 w-4" />
+                )}
+              </button>
+
+              {overflowOpen && (
+                <div
+                  role="menu"
+                  aria-label="User tools"
+                  className="absolute top-full right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={loading || syncingVerification}
+                    onClick={() => void syncVerification()}
+                    className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw aria-hidden="true" className="h-4 w-4 text-slate-400" />
+                    <span>Sync verification</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {STATUS_FILTERS.map((status) => (
+              <AdminFilterPill
+                key={status}
+                active={statusFilter === status}
+                onClick={() => {
+                  setStatusFilter(status);
+                  setPage(1);
+                }}
+              >
+                {status === "all" ? "All statuses" : status}
+              </AdminFilterPill>
+            ))}
+          </div>
+
+          <details className="text-xs text-slate-500 dark:text-slate-400">
+            <summary className="inline-flex cursor-pointer items-center gap-1 font-medium hover:text-slate-700 dark:hover:text-slate-200">
+              <Info aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>For permanent account deletion or role changes, contact the system owner.</span>
+            </summary>
+            <p className="mt-1.5 max-w-md rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-300">
+              Suspending or reactivating accounts can be done right here. Permanent deletions or role updates are handled by the system owner in{" "}
+              <a
+                className="font-semibold underline"
+                href={`https://console.firebase.google.com/project/${process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID}/authentication/users`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                system account settings
+              </a>
+              .
+            </p>
+          </details>
         </div>
       </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {STATUS_FILTERS.map((status) => (
-          <AdminFilterPill
-            key={status}
-            active={statusFilter === status}
-            onClick={() => {
-              setStatusFilter(status);
-              setPage(1);
-            }}
-          >
-            {status === "all" ? "All statuses" : status}
-          </AdminFilterPill>
-        ))}
-
-        {ROLE_FILTERS.map((role) => (
-          <AdminFilterPill
-            key={role}
-            variant="muted"
-            active={roleFilter === role}
-            onClick={() => {
-              setRoleFilter(role);
-              setPage(1);
-            }}
-          >
-            {role === "all" ? "All roles" : role}
-          </AdminFilterPill>
-        ))}
-
-        {hasFilters && (
-          <button
-            type="button"
-            onClick={() => {
-              setSearch("");
-              setStatusFilter("all");
-              setRoleFilter("all");
-              setPage(1);
-            }}
-            className="min-h-11 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            Clear filters
-          </button>
-        )}
-
-        <div className="ml-auto">
-          <Action
-            disabled={loading || syncingVerification}
-            busy={syncingVerification}
-            onClick={() => void syncVerification()}
-          >
-            Sync verification
-          </Action>
-        </div>
-      </div>
-
-      <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">
-        Delete Auth accounts or reset access in{" "}
-        <a
-          className="font-medium underline"
-          href={`https://console.firebase.google.com/project/${process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID}/authentication/users`}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Firebase Console
-        </a>
-        . Role changes require an authorized operator to update both custom claims and the Firestore
-        profile; they cannot be performed by this browser.
-      </p>
 
       {loading ? (
         <div className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
@@ -770,33 +859,91 @@ export function SecureAdminUsers() {
         }}
       />
 
-      <ConfirmDialog
+      <DialogPrimitive.Root
         open={Boolean(pendingAction)}
         onOpenChange={(open) => {
+          if (busyUserKey !== null && !open) return;
           if (!open) setPendingAction(null);
         }}
-        variant="destructive"
-        title={
-          pendingAction?.action === "deactivate"
-            ? "Deactivate user account?"
-            : "Suspend user account?"
-        }
-        description={
-          pendingAction
-            ? `This will ${pendingAction.action} ${pendingAction.displayName}'s platform access using audit reason: "${reason.trim() || "(none)"}".`
-            : ""
-        }
-        confirmLabel={
-          pendingAction?.action === "deactivate" ? "Deactivate account" : "Suspend account"
-        }
-        cancelLabel="Cancel"
-        isLoading={busyUserKey !== null}
-        onConfirm={() => {
-          if (pendingAction) {
-            void act(pendingAction.userId, pendingAction.action);
-          }
-        }}
-      />
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />
+          <DialogPrimitive.Content
+            role="alertdialog"
+            className="fixed top-1/2 left-1/2 z-50 w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-rose-200 bg-white p-6 text-slate-950 shadow-xl dark:border-rose-900 dark:bg-slate-900 dark:text-slate-100"
+          >
+            {pendingAction && (
+              <>
+                <DialogPrimitive.Title className="text-lg font-bold text-slate-950 dark:text-white">
+                  {pendingAction.action === "deactivate"
+                    ? "Deactivate user account?"
+                    : "Suspend user account?"}
+                </DialogPrimitive.Title>
+                <DialogPrimitive.Description className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                  This will {pendingAction.action} {pendingAction.displayName}&apos;s platform access. You can reactivate them later if needed.
+                </DialogPrimitive.Description>
+
+                <div className="mt-4 space-y-2.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Reason for action (minimum 4 characters · {modalReason.trim().length}/4)
+                    <input
+                      value={modalReason}
+                      onChange={(event) => setModalReason(event.target.value)}
+                      placeholder="Brief reason for activity record"
+                      className="mt-1.5 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ACCOUNT_REASON_CHIPS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => setModalReason(chip)}
+                        className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                          modalReason === chip
+                            ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200"
+                            : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        }`}
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                  <DialogPrimitive.Close asChild>
+                    <button
+                      type="button"
+                      disabled={busyUserKey !== null}
+                      className="min-h-11 rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                  </DialogPrimitive.Close>
+                  <button
+                    type="button"
+                    disabled={busyUserKey !== null || modalReason.trim().length < 4}
+                    onClick={() => {
+                      void act(pendingAction.userId, pendingAction.action, modalReason);
+                    }}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:opacity-50"
+                  >
+                    {busyUserKey !== null && (
+                      <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                    )}
+                    <span>
+                      {pendingAction.action === "deactivate"
+                        ? "Deactivate account"
+                        : "Suspend account"}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     </AdminShell>
   );
 }

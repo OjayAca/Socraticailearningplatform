@@ -5,6 +5,8 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Database,
   LayoutDashboard,
   LogOut,
@@ -67,18 +69,21 @@ interface AdminNavSection {
   readonly id: string;
   readonly label: string;
   readonly ariaLabel: string;
+  readonly collapsible?: boolean;
   readonly items: ReadonlyArray<AdminNavItem>;
 }
 
 /** LocalStorage key persisting the desktop administrator sidebar collapsed state. */
 export const ADMIN_SIDEBAR_COLLAPSED_KEY = "mindguide.admin.sidebarCollapsed";
 
+const SYSTEM_ROUTE_IDS = new Set<AdminActiveNav>(["maintenance", "logs", "settings"]);
+
 /** Grouped primary administrator navigation sections rendered above the footer nav. */
 const ADMIN_NAV_SECTIONS: ReadonlyArray<AdminNavSection> = [
   {
-    id: "overview",
-    label: "OVERVIEW",
-    ariaLabel: "Overview navigation",
+    id: "main",
+    label: "MAIN",
+    ariaLabel: "Main navigation",
     items: [
       {
         id: "dashboard",
@@ -86,18 +91,11 @@ const ADMIN_NAV_SECTIONS: ReadonlyArray<AdminNavSection> = [
         label: "Dashboard",
         Icon: LayoutDashboard,
       },
-    ],
-  },
-  {
-    id: "learning-management",
-    label: "LEARNING MANAGEMENT",
-    ariaLabel: "Learning management navigation",
-    items: [
       {
-        id: "users",
-        href: "/admin/users",
-        label: "User Accounts",
-        Icon: Users,
+        id: "content",
+        href: "/admin/content/problems",
+        label: "Content Library",
+        Icon: BookOpen,
       },
       {
         id: "progress",
@@ -106,10 +104,10 @@ const ADMIN_NAV_SECTIONS: ReadonlyArray<AdminNavSection> = [
         Icon: TrendingUp,
       },
       {
-        id: "content",
-        href: "/admin/content/problems",
-        label: "Content Library",
-        Icon: BookOpen,
+        id: "users",
+        href: "/admin/users",
+        label: "User Accounts",
+        Icon: Users,
       },
       {
         id: "reports",
@@ -120,21 +118,22 @@ const ADMIN_NAV_SECTIONS: ReadonlyArray<AdminNavSection> = [
     ],
   },
   {
-    id: "system-management",
-    label: "SYSTEM MANAGEMENT",
-    ariaLabel: "System management navigation",
+    id: "system",
+    label: "SYSTEM",
+    ariaLabel: "System navigation",
+    collapsible: true,
     items: [
-      {
-        id: "logs",
-        href: "/admin/logs",
-        label: "Activity & AI Logs",
-        Icon: Activity,
-      },
       {
         id: "maintenance",
         href: "/admin/maintenance",
-        label: "Cohort & Access",
+        label: "Class Access",
         Icon: Database,
+      },
+      {
+        id: "logs",
+        href: "/admin/logs",
+        label: "Activity Logs",
+        Icon: Activity,
       },
       {
         id: "settings",
@@ -273,13 +272,19 @@ function AdminSectionGroup({
   active,
   collapsed = false,
   closeOnNavigate = false,
+  isExpanded = true,
+  onToggleExpand,
 }: {
   section: AdminNavSection;
   active: AdminActiveNav;
   collapsed?: boolean;
   closeOnNavigate?: boolean;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
 }) {
   const headingId = `${closeOnNavigate ? "mobile" : "desktop"}-admin-nav-${section.id}`;
+  const isCollapsible = Boolean(section.collapsible) && !collapsed;
+  const showItems = collapsed || !isCollapsible || isExpanded;
 
   return (
     <nav aria-labelledby={headingId} className="space-y-1.5">
@@ -293,6 +298,21 @@ function AdminSectionGroup({
             {section.label}
           </p>
         </>
+      ) : isCollapsible ? (
+        <button
+          type="button"
+          id={headingId}
+          aria-expanded={isExpanded}
+          onClick={onToggleExpand}
+          className="flex min-h-9 w-full items-center justify-between rounded-lg px-3 text-[11px] font-bold uppercase tracking-[0.12em] text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-500 dark:hover:bg-slate-800/60 dark:hover:text-slate-300"
+        >
+          <span>{section.label}</span>
+          {isExpanded ? (
+            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+        </button>
       ) : (
         <p
           id={headingId}
@@ -301,12 +321,14 @@ function AdminSectionGroup({
           {section.label}
         </p>
       )}
-      <AdminNavLinks
-        active={active}
-        items={section.items}
-        collapsed={collapsed}
-        closeOnNavigate={closeOnNavigate}
-      />
+      {showItems && (
+        <AdminNavLinks
+          active={active}
+          items={section.items}
+          collapsed={collapsed}
+          closeOnNavigate={closeOnNavigate}
+        />
+      )}
     </nav>
   );
 }
@@ -358,6 +380,10 @@ export function AdminShell({ active, children }: AdminShellProps) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(
     readSidebarCollapsedPreference,
   );
+  const [isSystemExpanded, setIsSystemExpanded] = useState<boolean>(() =>
+    SYSTEM_ROUTE_IDS.has(active),
+  );
+  const systemSectionOpen = isSystemExpanded || SYSTEM_ROUTE_IDS.has(active);
 
   function handleToggleSidebar() {
     setIsSidebarCollapsed((previous) => {
@@ -399,6 +425,12 @@ export function AdminShell({ active, children }: AdminShellProps) {
               section={section}
               active={active}
               collapsed={isSidebarCollapsed}
+              isExpanded={section.collapsible ? systemSectionOpen : true}
+              onToggleExpand={
+                section.collapsible
+                  ? () => setIsSystemExpanded((prev) => !prev)
+                  : undefined
+              }
             />
           ))}
         </div>
@@ -471,6 +503,12 @@ export function AdminShell({ active, children }: AdminShellProps) {
                       section={section}
                       active={active}
                       closeOnNavigate
+                      isExpanded={section.collapsible ? systemSectionOpen : true}
+                      onToggleExpand={
+                        section.collapsible
+                          ? () => setIsSystemExpanded((prev) => !prev)
+                          : undefined
+                      }
                     />
                   ))}
                 </div>

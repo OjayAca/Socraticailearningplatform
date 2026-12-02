@@ -87,35 +87,43 @@ describe("AdminShell", () => {
     };
   });
 
-  it("renders MINDGUIDE [ADMIN] brand, grouped sidebar sections, and excludes Notifications from sidebar", () => {
+  it("renders MINDGUIDE [ADMIN] brand, MAIN/SYSTEM sections, collapsible SYSTEM links, and excludes Notifications from sidebar", () => {
     renderAdminShell("dashboard");
 
     const sidebar = screen.getByRole("complementary", { name: "Administrator sidebar" });
     expect(within(sidebar).getByText("MINDGUIDE")).toBeVisible();
     expect(within(sidebar).getByText("ADMIN")).toBeVisible();
 
-    for (const section of [
-      "OVERVIEW",
-      "LEARNING MANAGEMENT",
-      "SYSTEM MANAGEMENT",
-      "BOTTOM NAVIGATION",
-    ]) {
+    for (const section of ["MAIN", "SYSTEM", "BOTTOM NAVIGATION"]) {
       expect(within(sidebar).getByText(section)).toBeVisible();
     }
 
-    const expectedLinks: Array<[string, string]> = [
+    const mainLinks: Array<[string, string]> = [
       ["Dashboard", "/admin/dashboard"],
-      ["User Accounts", "/admin/users"],
-      ["Learner Progress", "/admin/progress"],
       ["Content Library", "/admin/content/problems"],
+      ["Learner Progress", "/admin/progress"],
+      ["User Accounts", "/admin/users"],
       ["Reports", "/admin/reports"],
-      ["Activity & AI Logs", "/admin/logs"],
-      ["Cohort & Access", "/admin/maintenance"],
-      ["Settings", "/admin/settings"],
       ["My Profile", "/admin/profile"],
     ];
 
-    for (const [label, href] of expectedLinks) {
+    for (const [label, href] of mainLinks) {
+      expect(within(sidebar).getByRole("link", { name: label })).toHaveAttribute("href", href);
+    }
+
+    const systemToggle = within(sidebar).getByRole("button", { name: "SYSTEM" });
+    expect(systemToggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(sidebar).queryByRole("link", { name: "Class Access" })).not.toBeInTheDocument();
+
+    fireEvent.click(systemToggle);
+    expect(systemToggle).toHaveAttribute("aria-expanded", "true");
+
+    const systemLinks: Array<[string, string]> = [
+      ["Class Access", "/admin/maintenance"],
+      ["Activity Logs", "/admin/logs"],
+      ["Settings", "/admin/settings"],
+    ];
+    for (const [label, href] of systemLinks) {
       expect(within(sidebar).getByRole("link", { name: label })).toHaveAttribute("href", href);
     }
 
@@ -128,8 +136,8 @@ describe("AdminShell", () => {
     expect(within(sidebar).getByRole("button", { name: "Sign Out" })).toBeVisible();
   });
 
-  it("marks active navigation items with aria-current=page", () => {
-    renderAdminShell("content");
+  it("marks active navigation items with aria-current=page and auto-expands SYSTEM on system routes", () => {
+    const contentView = renderAdminShell("content");
 
     const sidebar = screen.getByRole("complementary", { name: "Administrator sidebar" });
     expect(within(sidebar).getByRole("link", { name: "Content Library" })).toHaveAttribute(
@@ -138,6 +146,18 @@ describe("AdminShell", () => {
     );
     expect(within(sidebar).getByRole("link", { name: "Dashboard" })).not.toHaveAttribute(
       "aria-current",
+    );
+
+    contentView.unmount();
+    renderAdminShell("maintenance");
+    const sysSidebar = screen.getByRole("complementary", { name: "Administrator sidebar" });
+    expect(within(sysSidebar).getByRole("button", { name: "SYSTEM" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(within(sysSidebar).getByRole("link", { name: "Class Access" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
   });
 
@@ -176,7 +196,8 @@ describe("AdminShell", () => {
       "aria-current",
       "page",
     );
-    expect(within(dialog).getByRole("link", { name: "Cohort & Access" })).toHaveAttribute(
+    fireEvent.click(within(dialog).getByRole("button", { name: "SYSTEM" }));
+    expect(within(dialog).getByRole("link", { name: "Class Access" })).toHaveAttribute(
       "href",
       "/admin/maintenance",
     );

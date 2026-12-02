@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { collection, getDocs, query, where } from "firebase/firestore";
+import { toast } from "sonner";
 import { VALIDATED_TOPICS } from "@/data/validated-curriculum";
 import { db } from "@/lib/firebase";
 import { displayCohortStateLabel } from "@/lib/learning/display-labels";
@@ -101,31 +102,31 @@ const PARTICIPANTS_PAGE_SIZE = 15;
 const COHORT_STATE_OPTIONS: ReadonlyArray<CohortStateOption> = [
   {
     value: "open",
-    title: "Open for New Sessions",
-    badge: "open",
+    title: "Open",
+    badge: "Open",
     description:
-      "Allows admitted students to start new guided learning sessions on enabled topics.",
+      "Students can start new practice sessions on enabled topics.",
   },
   {
     value: "closed",
-    title: "Closed (new sessions paused)",
-    badge: "closed",
+    title: "Pause New Sessions",
+    badge: "Paused",
     description:
-      "Prevents new sessions from starting while existing active sessions can finish and history remains readable.",
+      "Stops new sessions from starting while ongoing sessions can finish.",
   },
   {
     value: "drain",
-    title: "Drain — Allow Existing Sessions to Finish",
-    badge: "drain",
+    title: "Finish Ongoing Only",
+    badge: "Finishing",
     description:
-      "Drains active cohort traffic by allowing ongoing sessions to finish without admitting new starts.",
+      "Lets students finish sessions already in progress without starting new ones.",
   },
   {
     value: "write-freeze",
-    title: "Paused: Stop All Learning Operations",
-    badge: "write-freeze",
+    title: "Maintenance Mode (Read-Only)",
+    badge: "Read-Only",
     description:
-      "Pauses all learning writes across the platform while keeping saved learning history readable.",
+      "Pauses all learning updates while keeping past work readable.",
   },
 ];
 
@@ -443,9 +444,13 @@ function AdminCohortAccess() {
         ...(trimmedArtifact ? { releaseArtifactId: trimmedArtifact } : {}),
       });
       setActual(result.state);
-      setCohortStatusMessage("AI pilot access settings saved.");
+      const msg = "Class access settings saved.";
+      setCohortStatusMessage(msg);
+      toast.success(msg);
     } catch (cause) {
-      setCohortErrorMessage(errorMessage(cause, "Pilot update failed."));
+      const msg = errorMessage(cause, "Could not save class access settings.");
+      setCohortErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setSavingCohort(false);
     }
@@ -461,11 +466,13 @@ function AdminCohortAccess() {
       await loadParticipants();
       const missingSuffix =
         summary.missingInAuth > 0 ? `, ${summary.missingInAuth} not found in Auth` : "";
-      setRosterActionMessage(
-        `Synced verification for ${summary.checked} accounts (${summary.updated} updated, ${summary.verified} verified, ${summary.unverified} unverified${missingSuffix}).`,
-      );
+      const msg = `Synced verification for ${summary.checked} accounts (${summary.updated} updated, ${summary.verified} verified, ${summary.unverified} unverified${missingSuffix}).`;
+      setRosterActionMessage(msg);
+      toast.success(msg);
     } catch (cause) {
-      setRosterActionError(errorMessage(cause, "Account verification sync failed."));
+      const msg = errorMessage(cause, "Account verification sync failed.");
+      setRosterActionError(msg);
+      toast.error(msg);
     } finally {
       setSyncingVerification(false);
     }
@@ -492,13 +499,15 @@ function AdminCohortAccess() {
         });
         return next;
       });
-      setRosterActionMessage(
-        label
-          ? `Cohort access for ${label} is now ${status}.`
-          : `AI practice access for ${trimmedUid} is now ${status}.`,
-      );
+      const msg = label
+        ? `Class access for ${label} is now ${status}.`
+        : `Class access updated to ${status}.`;
+      setRosterActionMessage(msg);
+      toast.success(msg);
     } catch (cause) {
-      setRosterActionError(errorMessage(cause, "Roster update failed."));
+      const msg = errorMessage(cause, "Could not update student access.");
+      setRosterActionError(msg);
+      toast.error(msg);
     } finally {
       setBusyRosterKey(null);
     }
@@ -507,7 +516,7 @@ function AdminCohortAccess() {
   const tabs: ReadonlyArray<AdminTabItem> = [
     {
       id: "cohort",
-      label: "Cohort Access",
+      label: "Session & Topic Access",
       badge: (
         <span className="rounded-full bg-black/10 px-2 py-0.5 text-[10px] font-bold dark:bg-white/10">
           {selectedTopicIds.length} topics
@@ -516,7 +525,7 @@ function AdminCohortAccess() {
     },
     {
       id: "participants",
-      label: "Participant Records",
+      label: "Student Roster",
       badge: (
         <span className="rounded-full bg-black/10 px-2 py-0.5 text-[10px] font-bold dark:bg-white/10">
           {participants.length}
@@ -534,37 +543,32 @@ function AdminCohortAccess() {
     <AdminShell active="maintenance">
       <div className="space-y-6">
         <PageTitle
-          title="Cohort & Access Management"
-          description="Control cohort session availability, select enabled curriculum topics, and admit or revoke student participants."
+          title="Class Access"
+          description="Choose whether students can start new sessions, select open topics, and manage student access."
         />
 
         <AdminTabs
           items={tabs}
           activeId={activeTab}
           onSelect={(id) => setActiveTab(id as CohortTabId)}
-          ariaLabel="Cohort and access sections"
+          ariaLabel="Class access sections"
         />
 
         {activeTab === "cohort" ? (
           <section
-            aria-label="Cohort access configuration"
+            aria-label="Class access configuration"
             className="space-y-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900/80"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="text-slate-600 dark:text-slate-400">
-                  Recorded cohort state:
+                  Current class status:
                 </span>
                 <span
                   className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold ${cohortStateBadgeClass(actual)}`}
                 >
-                  {actual}
+                  {isLoadedState ? displayCohortStateLabel(actual) : actual}
                 </span>
-                {isLoadedState && (
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    ({displayCohortStateLabel(actual)})
-                  </span>
-                )}
               </div>
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                 {selectedTopicIds.length} of {allTopicOptions.length} topics enabled
@@ -584,11 +588,11 @@ function AdminCohortAccess() {
 
             <fieldset className="space-y-3" disabled={savingCohort}>
               <legend className="text-sm font-bold text-slate-950 dark:text-white">
-                Cohort session state
+                Session availability
               </legend>
               <div
                 role="radiogroup"
-                aria-label="Cohort session state"
+                aria-label="Session availability"
                 className="grid gap-3 md:grid-cols-2"
               >
                 {COHORT_STATE_OPTIONS.map((option) => {
@@ -615,11 +619,6 @@ function AdminCohortAccess() {
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-bold text-slate-950 dark:text-white">
                             {option.title}
-                          </span>
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${cohortStateBadgeClass(option.value)}`}
-                          >
-                            {option.badge}
                           </span>
                         </div>
                         <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">
@@ -733,9 +732,6 @@ function AdminCohortAccess() {
                                   <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
                                     {topic.name}
                                   </span>
-                                  <span className="block font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    {topic.id}
-                                  </span>
                                 </span>
                               </label>
                             );
@@ -750,22 +746,19 @@ function AdminCohortAccess() {
 
             <details className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/40">
               <summary className="cursor-pointer text-sm font-bold text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-200">
-                Advanced Settings
+                Advanced System Options
               </summary>
               <div className="mt-4 space-y-2">
                 <label className="block text-sm font-bold text-slate-950 dark:text-white">
-                  Release evidence reference (record only)
+                  Release reference note (optional)
                   <input
                     disabled={savingCohort}
                     value={artifact}
                     onChange={(event) => setArtifact(event.target.value)}
-                    placeholder="Optional release or verification artifact ID"
+                    placeholder="Optional release or verification note"
                     className="mt-1.5 block min-h-11 w-full max-w-lg rounded-xl border border-slate-200 bg-white p-2.5 text-sm font-normal text-slate-950 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
                 </label>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Recorded on the cohort settings document for release traceability.
-                </p>
               </div>
             </details>
 
@@ -780,7 +773,7 @@ function AdminCohortAccess() {
                   <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                 )}
                 <span>
-                  {savingCohort ? "Saving cohort records..." : "Save cohort records"}
+                  {savingCohort ? "Saving access settings..." : "Save Access Settings"}
                 </span>
               </button>
             </div>
@@ -981,9 +974,6 @@ function AdminCohortAccess() {
                                 <p className="text-xs text-slate-500 dark:text-slate-400">
                                   {participant.email}
                                 </p>
-                                <p className="mt-0.5 font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                                  UID: {participant.id}
-                                </p>
                               </td>
                               <td className="p-4">
                                 <div className="flex flex-col gap-1">
@@ -1097,21 +1087,20 @@ function AdminCohortAccess() {
 
             <details className="rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
               <summary className="cursor-pointer text-sm font-bold text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-white">
-                Manual UID fallback (edge cases)
+                Add or update student by Account ID (optional)
               </summary>
               <div className="mt-4 space-y-4">
                 <label className="block text-sm font-bold text-slate-950 dark:text-white">
-                  Verified Firebase Auth UID
+                  Student Account ID
                   <input
                     disabled={busyRosterKey !== null}
                     value={manualUid}
                     onChange={(event) => setManualUid(event.target.value)}
-                    placeholder="Paste student Firebase Auth UID"
+                    placeholder="Paste student Account ID"
                     className="mt-1.5 block min-h-11 w-full max-w-md rounded-xl border border-slate-200 bg-white p-2.5 font-mono text-sm font-normal text-slate-950 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
                   <span className="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
-                    Use only when an existing student UID is not visible in the current roster
-                    query.
+                    Only needed if a student does not appear in the roster list above.
                   </span>
                 </label>
                 <div className="flex flex-wrap gap-3">
@@ -1126,7 +1115,7 @@ function AdminCohortAccess() {
                     {busyRosterKey === `${manualUid.trim()}:admitted` && (
                       <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                     )}
-                    <span>Record as admitted</span>
+                    <span>Admit student</span>
                   </button>
                   <button
                     type="button"
@@ -1139,7 +1128,7 @@ function AdminCohortAccess() {
                     {busyRosterKey === `${manualUid.trim()}:revoked` && (
                       <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                     )}
-                    <span>Record as revoked</span>
+                    <span>Revoke access</span>
                   </button>
                 </div>
               </div>
@@ -1150,13 +1139,11 @@ function AdminCohortAccess() {
         <details className="rounded-2xl border border-slate-200 bg-white px-5 py-4 text-sm text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300">
           <summary className="flex cursor-pointer items-center gap-2 font-bold text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-white">
             <Database aria-hidden="true" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-            <span>Operator maintenance</span>
+            <span>System Owner Maintenance</span>
           </summary>
           <div className="mt-4 space-y-3">
             <p>
-              Account deletion, backup and restore, security configuration, and retention
-              cleanup require an authorized project operator. This page does not perform or
-              verify those tasks.
+              Permanent account deletions, backups, and security rule updates are handled by the system owner.
             </p>
             <div className="flex flex-wrap gap-4">
               <a
@@ -1165,7 +1152,7 @@ function AdminCohortAccess() {
                 rel="noopener noreferrer"
                 href={`https://console.firebase.google.com/project/${process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID}/authentication/users`}
               >
-                <span>Open Authentication users</span>
+                <span>Open Authentication accounts</span>
                 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
               </a>
               <a
@@ -1174,14 +1161,10 @@ function AdminCohortAccess() {
                 rel="noopener noreferrer"
                 href={`https://console.firebase.google.com/project/${process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID}/firestore`}
               >
-                <span>Open Firestore data and rules</span>
+                <span>Open database console</span>
                 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
               </a>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Review dependencies and the recorded retention policy before cleanup. Restore
-              only verified backups of this project; no demo data or replacement approvals.
-            </p>
           </div>
         </details>
       </div>

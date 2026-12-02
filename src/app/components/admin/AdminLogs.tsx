@@ -755,7 +755,7 @@ export function SecureAdminLogs() {
   const tabs: ReadonlyArray<AdminTabItem> = [
     {
       id: "activity",
-      label: "Admin Activity",
+      label: "Admin Actions",
       badge: (
         <span className="rounded-full bg-black/10 px-2 py-0.5 text-[10px] font-bold dark:bg-white/10">
           {audits.length}
@@ -764,7 +764,7 @@ export function SecureAdminLogs() {
     },
     {
       id: "ai",
-      label: "AI Interaction Logs",
+      label: "AI Tutor Activity",
       badge: (
         <span className="rounded-full bg-black/10 px-2 py-0.5 text-[10px] font-bold dark:bg-white/10">
           {sessionsLoaded ? sessions.length + failures.length : failures.length}
@@ -773,7 +773,7 @@ export function SecureAdminLogs() {
     },
     {
       id: "diagnosis",
-      label: "Error Diagnosis",
+      label: "Student Mistake Patterns",
       ...(sessionsLoaded
         ? {
             badge: (
@@ -790,21 +790,18 @@ export function SecureAdminLogs() {
     <AdminShell active="logs">
       <div className="space-y-6">
         <PageTitle
-          title="Activity and AI Logs"
-          description="Practice uses live Gemini requests through the learning API. Monitor administrative audit events, AI interaction metadata, legacy failures, and learner error diagnoses."
+          title="Activity Logs"
+          description="Review recent admin actions, AI tutor activity, and common student learning mistakes."
         />
 
         <details className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300">
           <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-200">
-            About system logging &amp; monitoring scope
+            About Activity Logs
           </summary>
           <p className="mt-2 leading-5">
-            Configuration alone does not confirm provider availability. Current request
-            failures, quota rejections, and concurrency conflicts are recorded as sanitized
-            status/code metadata in server logs; request timing is also logged. These feeds
-            are historical administrative events, session interaction metadata, and legacy AI
-            failures, not a live provider health monitor, and do not cover external Firebase
-            Console actions.
+            Shows recorded administrative actions, student AI tutoring session summaries, and
+            past AI service notices. Changes made directly outside the MINDGUIDE console by the
+            system owner do not appear here.
           </p>
         </details>
 
@@ -813,29 +810,29 @@ export function SecureAdminLogs() {
           className="grid gap-4 sm:grid-cols-3"
         >
           <AdminStat
-            label="Admin audit events"
+            label="Admin Actions"
             value={audits.length}
             loading={busy && audits.length === 0}
             Icon={ClipboardList}
             iconClassName="bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-400"
           />
           <AdminStat
-            label="Legacy AI failures"
+            label="Past AI Issues"
             value={failures.length}
             loading={busy && failures.length === 0}
             Icon={FileWarning}
             iconClassName="bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400"
           />
           <AdminStat
-            label="Sessions monitored"
+            label="Sessions Monitored"
             value={sessionsLoaded ? sessions.length : "—"}
             loading={sessionsLoading}
             Icon={BrainCircuit}
             iconClassName="bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400"
             helperText={
               sessionsLoaded
-                ? `${diagnosisEntries.length} with diagnostic records`
-                : "Open AI Interaction or Error Diagnosis to load"
+                ? `${diagnosisEntries.length} with mistake pattern notes`
+                : "Open AI Tutor Activity or Student Mistake Patterns to load"
             }
           />
         </section>

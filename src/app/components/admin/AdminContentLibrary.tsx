@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { collection, getDocs } from "firebase/firestore";
 import {
@@ -15,10 +15,12 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
 import { Link, useParams } from "react-router";
+import { toast } from "sonner";
 import type { CatalogReadinessResponse, Difficulty, ManagedContentStatus, Subject } from "@mindguide/contracts";
 import { VALIDATED_SUBJECTS, VALIDATED_TOPICS } from "@/data/validated-curriculum";
 import { db } from "@/lib/firebase";
@@ -112,6 +114,33 @@ const DIFFICULTIES: ReadonlyArray<Difficulty> = ["Basic", "Intermediate", "Advan
 
 const QUESTION_TYPES: ReadonlyArray<QuestionType> = ["constructed_response", "multiple_choice"];
 
+const AI_CURRICULUM_SETTINGS_ITEMS: ReadonlyArray<{
+  readonly collection: ContentCollection;
+  readonly label: string;
+  readonly href: string;
+}> = [
+  {
+    collection: "formula_theorem_references",
+    label: "Formulas & Theorems",
+    href: "/admin/content/formula_theorem_references",
+  },
+  {
+    collection: "socratic_prompt_bank",
+    label: "AI Hints & Prompts",
+    href: "/admin/content/socratic_prompt_bank",
+  },
+  {
+    collection: "misconception_categories",
+    label: "Misconception Categories",
+    href: "/admin/content/misconception_categories",
+  },
+  {
+    collection: "difficulty_policies",
+    label: "Difficulty Policies",
+    href: "/admin/content/difficulty_policies",
+  },
+];
+
 const SERVER_METADATA_KEYS = new Set([
   "id",
   "version",
@@ -141,9 +170,44 @@ function humanizeLabel(value: string): string {
 
 function formatStatusLabel(status?: string): string {
   if (!status) return "Draft";
-  if (status === "pending_validation") return "Pending Validation";
+  if (status === "pending_validation") return "Submitted for Approval";
+  if (status === "rejected") return "Needs Revision";
   return humanizeLabel(status);
 }
+
+function addButtonLabelForCollection(collectionName: ContentCollection): string {
+  switch (collectionName) {
+    case "problems":
+      return "Add Problem";
+    case "topics":
+      return "Add Topic";
+    case "subjects":
+      return "Add Subject";
+    case "formula_theorem_references":
+      return "Add Formula";
+    case "socratic_prompt_bank":
+      return "Add AI Prompt";
+    case "misconception_categories":
+      return "Add Category";
+    case "difficulty_policies":
+      return "Add Policy";
+  }
+}
+
+function formatReadinessIssue(issue: string): string {
+  const match = /^([a-z0-9-]+)\s*\/\s*([^:]+):\s*(.+)$/i.exec(issue);
+  if (!match) return issue;
+  const [, topicId, difficulty] = match;
+  const matchedTopic = VALIDATED_TOPICS.find((t) => t.id === topicId);
+  const topicLabel = matchedTopic ? `${matchedTopic.subject} · ${matchedTopic.name}` : topicId;
+  return `${topicLabel} (${difficulty}): Needs an approved problem`;
+}
+
+const DELETE_REASON_CHIPS = [
+  "Duplicate draft",
+  "Replaced by better question",
+  "Unused test content",
+] as const;
 
 function formatQuestionTypeLabel(questionType?: string): string {
   if (questionType === "multiple_choice") return "Multiple Choice";
@@ -265,6 +329,10 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
   const [loading, setLoading] = useState(true);
   const [readiness, setReadiness] = useState<CatalogReadinessResponse | null>(null);
   const [readinessExpanded, setReadinessExpanded] = useState(false);
+  const [advancedMenuOpen, setAdvancedMenuOpen] = useState(false);
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const advancedMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreFiltersRef = useRef<HTMLDivElement | null>(null);
 
   const [search, setSearch] = useState("");
   const [subjectFilter, setSubjectFilter] = useState("");
@@ -324,36 +392,53 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
     };
   }, [loadLibrary]);
 
+  useEffect(() => {
+    if (!advancedMenuOpen && !moreFiltersOpen) return;
+    function handleOutside(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (advancedMenuOpen && !advancedMenuRef.current?.contains(target)) {
+        setAdvancedMenuOpen(false);
+      }
+      if (moreFiltersOpen && !moreFiltersRef.current?.contains(target)) {
+        setMoreFiltersOpen(false);
+      }
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setAdvancedMenuOpen(false);
+        setMoreFiltersOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [advancedMenuOpen, moreFiltersOpen]);
+
   const primaryTabs: AdminTabItem[] = useMemo(
     () => [
-      { id: "problems", label: "Problem Bank", href: "/admin/content/problems" },
-      {
-        id: "formula_theorem_references",
-        label: "Formulas & Theorems",
-        href: "/admin/content/formula_theorem_references",
-      },
-      {
-        id: "socratic_prompt_bank",
-        label: "Socratic Prompt Bank",
-        href: "/admin/content/socratic_prompt_bank",
-      },
-      {
-        id: "curriculum",
-        label: "Subjects & Topics",
-        href: "/admin/content/topics",
-      },
+      { id: "problems", label: "Problems", href: "/admin/content/problems" },
+      { id: "curriculum", label: "Subjects & Topics", href: "/admin/content/topics" },
     ],
     [],
   );
 
+  const activeSecondarySetting = useMemo(
+    () => AI_CURRICULUM_SETTINGS_ITEMS.find((item) => item.collection === collectionName) ?? null,
+    [collectionName],
+  );
+
+  const isAdvancedView = activeSecondarySetting !== null;
+
   const activePrimaryTabId =
     collectionName === "subjects" || collectionName === "topics"
       ? "curriculum"
-      : collectionName === "problems" ||
-          collectionName === "formula_theorem_references" ||
-          collectionName === "socratic_prompt_bank"
-        ? collectionName
-        : "policies";
+      : collectionName === "problems"
+        ? "problems"
+        : "";
 
   const subjectOptions = useMemo(() => {
     const names = new Set<string>(VALIDATED_SUBJECTS.map((subject) => subject.name));
@@ -432,6 +517,18 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
       statusFilter,
   );
 
+  const moreFiltersCount =
+    (topicFilter ? 1 : 0) +
+    (collectionName === "problems" && difficultyFilter ? 1 : 0) +
+    (collectionName === "problems" && questionTypeFilter ? 1 : 0);
+
+  const hasMoreFiltersAvailable =
+    collectionName === "problems" ||
+    collectionName === "formula_theorem_references" ||
+    collectionName === "topics";
+
+  const addButtonLabel = addButtonLabelForCollection(collectionName);
+
   function clearAllFilters() {
     setSearch("");
     setSubjectFilter("");
@@ -445,17 +542,22 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
   async function confirmArchive() {
     if (!archiveTarget || isBusy) return;
     const target = archiveTarget;
+    const targetTitle = recordDisplayTitle(collectionName, target);
     setBusyAction("archive");
     setStatusMessage(null);
     setErrorMsg(null);
     try {
       await adminArchiveContent({ collection: collectionName, id: target.id });
       setArchiveTarget(null);
-      setStatusMessage(`Archived ${target.id}. Historical references remain intact.`);
+      const message = `Archived "${targetTitle}". Past student records remain intact.`;
+      setStatusMessage(message);
+      toast.success(message);
       await loadLibrary();
     } catch (cause) {
       setArchiveTarget(null);
-      setErrorMsg(formatErrorMessage(cause, "Could not archive this record."));
+      const message = formatErrorMessage(cause, "Could not archive this item.");
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
@@ -464,6 +566,7 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
   async function confirmRestore() {
     if (!restoreTarget || isBusy) return;
     const target = restoreTarget;
+    const targetTitle = recordDisplayTitle(collectionName, target);
     setBusyAction("restore");
     setStatusMessage(null);
     setErrorMsg(null);
@@ -471,11 +574,15 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
       const payload = buildRestorePayload(collectionName, target);
       await adminUpsertContent({ collection: collectionName, id: target.id, value: payload });
       setRestoreTarget(null);
-      setStatusMessage(`Restored ${target.id} to ${String(payload.status)} status.`);
+      const message = `Restored "${targetTitle}" to ${formatStatusLabel(String(payload.status))}.`;
+      setStatusMessage(message);
+      toast.success(message);
       await loadLibrary();
     } catch (cause) {
       setRestoreTarget(null);
-      setErrorMsg(formatErrorMessage(cause, "Could not restore this archived record."));
+      const message = formatErrorMessage(cause, "Could not restore this archived item.");
+      setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
@@ -484,6 +591,7 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
   async function confirmDelete() {
     if (!deleteTarget || isBusy) return;
     const target = deleteTarget;
+    const targetTitle = recordDisplayTitle(collectionName, target);
     setBusyAction("delete");
     setStatusMessage(null);
     setErrorMsg(null);
@@ -497,76 +605,108 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
       setDeleteTarget(null);
       setDeleteConfirmation("");
       setDeleteError(null);
-      setStatusMessage(`Permanently deleted ${target.id}.`);
+      const message = `Permanently deleted "${targetTitle}".`;
+      setStatusMessage(message);
+      toast.success(message);
       await loadLibrary();
     } catch (cause) {
-      const message = formatErrorMessage(cause, "Could not permanently delete this record.");
+      const message = formatErrorMessage(cause, "Could not permanently delete this item.");
       setDeleteError(message);
       setErrorMsg(message);
+      toast.error(message);
     } finally {
       setBusyAction(null);
     }
   }
 
-  const readinessReadyCells = readiness ? readiness.cells.filter((cell) => cell.ready).length : 0;
-
   return (
     <div className="space-y-6">
       <PageTitle
         title="Content Library"
-        description="Browse, filter, preview, and manage versioned curriculum records. Approved problem scoring material is copied into new learner sessions."
+        description="Manage subjects, topics, practice problems, formulas, and AI hints in one place."
         actions={
           <Link
             to={`/admin/content/${collectionName}/new`}
             className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <Plus aria-hidden="true" className="h-4 w-4" />
-            <span>Add New Content</span>
+            <span>{addButtonLabel}</span>
           </Link>
         }
       />
 
-      {/* Primary category navigation + secondary Policies & Categories switcher */}
+      {/* Primary Content Library tabs + AI & Curriculum Settings dropdown */}
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <AdminTabs
-            items={primaryTabs}
-            activeId={activePrimaryTabId}
-            ariaLabel="Primary content categories"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <AdminTabs
+              items={primaryTabs}
+              activeId={activePrimaryTabId}
+              ariaLabel="Content library views"
+            />
+          </div>
 
-          <div
-            role="group"
-            aria-label="Policies & Categories"
-            className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 lg:border-t-0 lg:pt-0 dark:border-slate-800"
-          >
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Policies &amp; Categories:
-            </span>
-            <Link
-              to="/admin/content/misconception_categories"
-              aria-current={collectionName === "misconception_categories" ? "page" : undefined}
-              className={`inline-flex min-h-11 items-center rounded-xl px-3 py-2 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                collectionName === "misconception_categories"
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+          <div ref={advancedMenuRef} className="relative flex items-center gap-2">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={advancedMenuOpen}
+              onClick={() => setAdvancedMenuOpen((prev) => !prev)}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                isAdvancedView
+                  ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200"
+                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
               }`}
             >
-              Misconception Categories
-            </Link>
-            <Link
-              to="/admin/content/difficulty_policies"
-              aria-current={collectionName === "difficulty_policies" ? "page" : undefined}
-              className={`inline-flex min-h-11 items-center rounded-xl px-3 py-2 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                collectionName === "difficulty_policies"
-                  ? "bg-indigo-600 text-white shadow-sm"
-                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-              }`}
-            >
-              Difficulty Policies
-            </Link>
+              <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>AI &amp; Curriculum Settings</span>
+              <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+
+            {advancedMenuOpen && (
+              <div
+                role="menu"
+                aria-label="AI and curriculum settings"
+                className="absolute top-full right-0 z-30 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                {AI_CURRICULUM_SETTINGS_ITEMS.map((item, index) => {
+                  const isCurrent = collectionName === item.collection;
+                  return (
+                    <Link
+                      key={item.collection}
+                      role="menuitem"
+                      to={item.href}
+                      onClick={() => setAdvancedMenuOpen(false)}
+                      aria-current={isCurrent ? "page" : undefined}
+                      className={`${index > 0 ? "mt-1 " : ""}flex min-h-10 items-center rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                        isCurrent
+                          ? "bg-indigo-600 text-white"
+                          : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {item.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
+
+        {activeSecondarySetting && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
+            <span>
+              Viewing <strong>AI &amp; Curriculum Settings</strong>:{" "}
+              {activeSecondarySetting.label}
+            </span>
+            <Link
+              to="/admin/content/problems"
+              className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+            >
+              Back to Problems
+            </Link>
+          </div>
+        )}
 
         {(collectionName === "subjects" || collectionName === "topics") && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800">
@@ -596,63 +736,56 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
               </Link>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Core validated subjects and topics remain locked; custom subjects, custom topics, and archived learning content can be managed here.
+              Built-in subjects and topics are protected. Add or manage custom subjects and topics here.
             </p>
           </div>
         )}
       </div>
 
-      {/* Collapsible Catalog Readiness bar */}
+      {/* Friendly Problem Readiness Pill */}
       {readiness && (
-        <section
-          aria-label="Prepared-practice availability"
-          className={`rounded-2xl border p-4 transition ${
-            readiness.ready
-              ? "border-emerald-200 bg-emerald-50/80 dark:border-emerald-800/60 dark:bg-emerald-950/40"
-              : "border-amber-200 bg-amber-50/80 dark:border-amber-800/60 dark:bg-amber-950/40"
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 font-bold text-slate-950 dark:text-white">
-                <CheckCircle2
-                  aria-hidden="true"
-                  className={`h-5 w-5 shrink-0 ${
-                    readiness.ready
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-amber-600 dark:text-amber-400"
-                  }`}
-                />
-                <span>Prepared-practice availability</span>
-              </div>
-              <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">
-                {readiness.approvedProblemCount} questions with recorded approval and matching scoring material ·{" "}
-                {readinessReadyCells} / {readiness.cells.length} topic/difficulty combinations available
-              </p>
-            </div>
+        <section aria-label="Problem readiness summary" className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold ${
+                readiness.approvedProblemCount > 0
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+              }`}
+            >
+              <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />
+              <span>{readiness.approvedProblemCount} Approved Problems Ready</span>
+            </span>
 
             {readiness.issues.length > 0 && (
               <button
                 type="button"
                 aria-expanded={readinessExpanded}
                 onClick={() => setReadinessExpanded((prev) => !prev)}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200"
+                className="inline-flex min-h-9 items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
               >
-                <span>{readinessExpanded ? "Hide coverage gaps" : `View coverage gaps (${readiness.issues.length})`}</span>
+                <span>
+                  {readinessExpanded
+                    ? "Hide missing topics"
+                    : `${readiness.issues.length} topic gaps`}
+                </span>
                 {readinessExpanded ? (
-                  <ChevronUp aria-hidden="true" className="h-4 w-4" />
+                  <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <ChevronDown aria-hidden="true" className="h-4 w-4" />
+                  <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
               </button>
             )}
           </div>
 
           {readinessExpanded && readiness.issues.length > 0 && (
-            <ul className="mt-3 grid gap-1.5 border-t border-slate-200/80 pt-3 text-xs text-slate-700 sm:grid-cols-2 lg:grid-cols-3 dark:border-slate-800 dark:text-slate-300">
+            <ul className="grid gap-1.5 rounded-2xl border border-slate-200 bg-white p-3 text-xs text-slate-700 sm:grid-cols-2 lg:grid-cols-3 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300">
               {readiness.issues.map((issue) => (
-                <li key={issue} className="rounded-lg bg-white/70 px-2.5 py-1.5 dark:bg-slate-900/60">
-                  {issue}
+                <li
+                  key={issue}
+                  className="rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-800/60"
+                >
+                  {formatReadinessIssue(issue)}
                 </li>
               ))}
             </ul>
@@ -733,22 +866,147 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
         aria-label="Filter content records"
         className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80"
       >
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <AdminSearchInput
             value={search}
             onChange={(next) => {
               setSearch(next);
               setPage(1);
             }}
-            placeholder={`Search ${displayContentCollectionLabel(collectionName).toLowerCase()} by title, ID, or text...`}
+            placeholder={`Search ${displayContentCollectionLabel(collectionName).toLowerCase()} by title or keyword...`}
             ariaLabel="Search content records"
             className="flex-1"
           />
 
-          <div className="flex items-center gap-3 text-xs font-semibold text-slate-600 dark:text-slate-300">
-            <span>
-              Showing {filteredItems.length} of {items.length} {displayContentCollectionLabel(collectionName).toLowerCase()}
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {(collectionName === "problems" ||
+              collectionName === "formula_theorem_references" ||
+              collectionName === "topics") && (
+              <select
+                aria-label="Subject filter"
+                value={subjectFilter}
+                onChange={(event) => {
+                  setSubjectFilter(event.target.value);
+                  setTopicFilter("");
+                  setPage(1);
+                }}
+                className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <option value="">All subjects</option>
+                {subjectOptions.map((subject) => (
+                  <option key={subject} value={subject}>
+                    {subject}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              aria-label="Status filter"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                setPage(1);
+              }}
+              className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="">All statuses</option>
+              {CONTENT_STATUSES.map((status) => (
+                <option key={status} value={status}>
+                  {formatStatusLabel(status)}
+                </option>
+              ))}
+            </select>
+
+            {hasMoreFiltersAvailable && (
+              <div ref={moreFiltersRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={moreFiltersOpen}
+                  onClick={() => setMoreFiltersOpen((prev) => !prev)}
+                  className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    moreFiltersCount > 0 || moreFiltersOpen
+                      ? "border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/40 dark:text-indigo-200"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>
+                    {moreFiltersCount > 0 ? `More Filters (${moreFiltersCount})` : "More Filters"}
+                  </span>
+                </button>
+
+                {moreFiltersOpen && (
+                  <div
+                    role="region"
+                    aria-label="Additional content filters"
+                    className="absolute top-full right-0 z-30 mt-2 w-72 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                      Topic filter
+                      <select
+                        value={topicFilter}
+                        onChange={(event) => {
+                          setTopicFilter(event.target.value);
+                          setPage(1);
+                        }}
+                        className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        <option value="">All topics</option>
+                        {topicOptions.map((topic) => (
+                          <option key={topic} value={topic}>
+                            {topic}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {collectionName === "problems" && (
+                      <>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                          Difficulty filter
+                          <select
+                            value={difficultyFilter}
+                            onChange={(event) => {
+                              setDifficultyFilter(event.target.value);
+                              setPage(1);
+                            }}
+                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            <option value="">All difficulties</option>
+                            {DIFFICULTIES.map((difficulty) => (
+                              <option key={difficulty} value={difficulty}>
+                                {difficulty}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                          Question Type filter
+                          <select
+                            value={questionTypeFilter}
+                            onChange={(event) => {
+                              setQuestionTypeFilter(event.target.value);
+                              setPage(1);
+                            }}
+                            className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            <option value="">All question types</option>
+                            {QUESTION_TYPES.map((type) => (
+                              <option key={type} value={type}>
+                                {formatQuestionTypeLabel(type)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {hasActiveFilters && (
               <button
                 type="button"
@@ -762,115 +1020,9 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
           </div>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          {(collectionName === "problems" ||
-            collectionName === "formula_theorem_references" ||
-            collectionName === "topics") && (
-            <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-              Subject filter
-              <select
-                value={subjectFilter}
-                onChange={(event) => {
-                  setSubjectFilter(event.target.value);
-                  setTopicFilter("");
-                  setPage(1);
-                }}
-                className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              >
-                <option value="">All subjects</option>
-                {subjectOptions.map((subject) => (
-                  <option key={subject} value={subject}>
-                    {subject}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {(collectionName === "problems" ||
-            collectionName === "formula_theorem_references" ||
-            collectionName === "topics") && (
-            <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-              Topic filter
-              <select
-                value={topicFilter}
-                onChange={(event) => {
-                  setTopicFilter(event.target.value);
-                  setPage(1);
-                }}
-                className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              >
-                <option value="">All topics</option>
-                {topicOptions.map((topic) => (
-                  <option key={topic} value={topic}>
-                    {topic}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {collectionName === "problems" && (
-            <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-              Difficulty filter
-              <select
-                value={difficultyFilter}
-                onChange={(event) => {
-                  setDifficultyFilter(event.target.value);
-                  setPage(1);
-                }}
-                className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              >
-                <option value="">All difficulties</option>
-                {DIFFICULTIES.map((difficulty) => (
-                  <option key={difficulty} value={difficulty}>
-                    {difficulty}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {collectionName === "problems" && (
-            <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-              Question Type filter
-              <select
-                value={questionTypeFilter}
-                onChange={(event) => {
-                  setQuestionTypeFilter(event.target.value);
-                  setPage(1);
-                }}
-                className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              >
-                <option value="">All question types</option>
-                {QUESTION_TYPES.map((type) => (
-                  <option key={type} value={type}>
-                    {formatQuestionTypeLabel(type)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-            Status filter
-            <select
-              value={statusFilter}
-              onChange={(event) => {
-                setStatusFilter(event.target.value);
-                setPage(1);
-              }}
-              className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            >
-              <option value="">All statuses</option>
-              {CONTENT_STATUSES.map((status) => (
-                <option key={status} value={status}>
-                  {formatStatusLabel(status)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <p className="mt-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+          Showing {filteredItems.length} of {items.length} {displayContentCollectionLabel(collectionName).toLowerCase()}
+        </p>
       </section>
 
       {/* Content Records Table */}
@@ -909,7 +1061,7 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700"
               >
                 <Plus aria-hidden="true" className="h-4 w-4" />
-                Add New Content
+                {addButtonLabel}
               </Link>
             </div>
           </div>
@@ -1470,15 +1622,31 @@ function AdminContentLibraryInner({ collectionName }: { collectionName: ContentC
                     />
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Audit reason (minimum 8 characters · {deleteReason.trim().length}/8)
+                    Reason for deleting (minimum 8 characters · {deleteReason.trim().length}/8)
                     <input
                       value={deleteReason}
                       minLength={8}
                       onChange={(event) => setDeleteReason(event.target.value)}
-                      placeholder="Required audit reason"
+                      placeholder="Brief reason for deleting this draft"
                       className="mt-1.5 min-h-11 w-full rounded-xl border border-red-300 bg-white px-3 py-2 text-sm text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:border-red-800 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DELETE_REASON_CHIPS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => setDeleteReason(chip)}
+                        className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                          deleteReason === chip
+                            ? "border-red-500 bg-red-50 text-red-700 dark:border-red-500 dark:bg-red-950/50 dark:text-red-200"
+                            : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        }`}
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {deleteError && (

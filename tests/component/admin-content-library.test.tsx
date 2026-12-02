@@ -2,7 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SecureAdminContent } from "@/app/components/admin/AdminContentLibrary";
-import { SecureAdminContentEditor } from "@/app/components/admin/AdminContentEditor";
+import {
+  SecureAdminContentEditor,
+  buildAutoValidationPayload,
+} from "@/app/components/admin/AdminContentEditor";
+import { recordProblemValidationSchema } from "@/lib/learning/validation";
 
 const mocks = vi.hoisted(() => ({
   getDocs: vi.fn(),
@@ -205,16 +209,15 @@ describe("AdminContentLibrary", () => {
       "page",
     );
 
-    expect(screen.getByRole("link", { name: "Problem Bank" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Problems" })).toHaveAttribute(
       "aria-current",
       "page",
     );
-    expect(screen.getByRole("link", { name: "Formulas & Theorems" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Socratic Prompt Bank" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Subjects & Topics" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Misconception Categories" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Difficulty Policies" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /add new content/i })).toHaveAttribute(
+    expect(screen.queryByRole("link", { name: "Formulas & Theorems" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "AI Hints & Prompts" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /ai & curriculum settings/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /add problem/i })).toHaveAttribute(
       "href",
       "/admin/content/problems/new",
     );
@@ -223,14 +226,14 @@ describe("AdminContentLibrary", () => {
     expect(screen.getByText("Truth table equivalence")).toBeInTheDocument();
     expect(screen.getByText("Archived Bayes question")).toBeInTheDocument();
 
-    // Collapsible readiness bar
-    expect(screen.getByText("Prepared-practice availability")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /view coverage gaps/i }));
+    // Friendly readiness pill
+    expect(screen.getByText("1 Approved Problems Ready")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /1 topic gaps/i }));
     expect(
-      screen.getByText("quantitative-methods-functions / Basic: no available validated question."),
+      screen.getByText("Quantitative Methods · Functions (Basic): Needs an approved problem"),
     ).toBeVisible();
 
-    // Faceted filtering
+    // Visible Subject + Status filters, and collapsed More Filters popover
     fireEvent.change(screen.getByLabelText("Subject filter"), {
       target: { value: "Discrete Mathematics" },
     });
@@ -240,6 +243,7 @@ describe("AdminContentLibrary", () => {
     fireEvent.click(screen.getByRole("button", { name: /clear filters/i }));
     expect(screen.getByText("Derivative of a polynomial")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: /more filters/i }));
     fireEvent.change(screen.getByLabelText("Question Type filter"), {
       target: { value: "multiple_choice" },
     });
@@ -259,7 +263,7 @@ describe("AdminContentLibrary", () => {
     expect(screen.queryByText("Truth table equivalence")).not.toBeInTheDocument();
   });
 
-  it("switches between primary categories and Policies & Categories routes cleanly", async () => {
+  it("switches between the 2 primary views and AI & Curriculum Settings dropdown routes cleanly", async () => {
     mocks.getDocs.mockImplementation(async (path: string) => {
       if (path === "problems") return makeSnapshot(SAMPLE_PROBLEMS);
       if (path === "formula_theorem_references") {
@@ -297,16 +301,28 @@ describe("AdminContentLibrary", () => {
     renderContentRoute("/admin/content/problems");
     await screen.findByText("Derivative of a polynomial");
 
-    fireEvent.click(screen.getByRole("link", { name: "Formulas & Theorems" }));
+    fireEvent.click(screen.getByRole("button", { name: /ai & curriculum settings/i }));
+    const formulaMenuItem = await screen.findByRole("menuitem", { name: "Formulas & Theorems" });
+    expect(screen.getByRole("menuitem", { name: "AI Hints & Prompts" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Misconception Categories" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Difficulty Policies" })).toBeInTheDocument();
+
+    fireEvent.click(formulaMenuItem);
     expect(
       await screen.findByText("Bayes' Theorem relates conditional probabilities."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /add new content/i })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /add formula/i })).toHaveAttribute(
       "href",
       "/admin/content/formula_theorem_references/new",
     );
+    expect(screen.getByText(/Formulas & Theorems/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to Problems" })).toHaveAttribute(
+      "href",
+      "/admin/content/problems",
+    );
 
-    fireEvent.click(screen.getByRole("link", { name: "Difficulty Policies" }));
+    fireEvent.click(screen.getByRole("button", { name: /ai & curriculum settings/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Difficulty Policies" }));
     expect(await screen.findByText("Global Default Policy")).toBeInTheDocument();
     expect(screen.getByText("80 / 60")).toBeInTheDocument();
   });
@@ -393,12 +409,12 @@ describe("AdminContentLibrary", () => {
     fireEvent.change(within(deleteModal).getByLabelText(/Type QM-01-B01 to confirm/i), {
       target: { value: "QM-01-B01" },
     });
-    fireEvent.change(within(deleteModal).getByLabelText(/Audit reason/i), {
+    fireEvent.change(within(deleteModal).getByLabelText(/Reason for deleting/i), {
       target: { value: "short" },
     });
     expect(confirmDeleteBtn).toBeDisabled();
 
-    fireEvent.change(within(deleteModal).getByLabelText(/Audit reason/i), {
+    fireEvent.change(within(deleteModal).getByLabelText(/Reason for deleting/i), {
       target: { value: "Duplicate draft problem removed" },
     });
     expect(confirmDeleteBtn).toBeEnabled();
@@ -459,7 +475,7 @@ describe("AdminContentEditor", () => {
 
   afterEach(cleanup);
 
-  it("renders 4 problem sections, auto-populates IDs, conditionally shows Multiple Choice choices, previews with MathText, and validates", async () => {
+  it("walks through the 3-step Problem wizard with lightweight Step 2, auto-IDs, and continuous Submit -> Approve flow", async () => {
     mocks.getDocs.mockImplementation(async (path: string) => {
       if (path === "formula_theorem_references") {
         return makeSnapshot([
@@ -468,6 +484,7 @@ describe("AdminContentEditor", () => {
             kind: "formula",
             domain: "Discrete Mathematics",
             statement: "$A \\cap B$ represents set intersection.",
+            supportedTopics: ["Set Theory"],
             status: "approved",
           },
         ]);
@@ -482,30 +499,28 @@ describe("AdminContentEditor", () => {
           },
         ]);
       }
+      if (path === "problems") {
+        return makeSnapshot([{ id: "DM-02-I01" }]);
+      }
       return makeSnapshot([]);
     });
 
     renderContentRoute("/admin/content/problems/new");
 
-    // 4 clear sections
-    expect(screen.getByText("Basic Information")).toBeInTheDocument();
-    expect(screen.getByText("Problem Details")).toBeInTheDocument();
-    expect(screen.getByText("Learning Requirements & Protected Solution")).toBeInTheDocument();
-    expect(screen.getByText("Review and Save")).toBeInTheDocument();
+    // 3-step wizard stepper starts at Step 1: Basic Info
+    expect(screen.getByRole("button", { name: /Step 1: Basic Info/i })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
     expect(screen.getByRole("link", { name: /back to problems/i })).toHaveAttribute(
       "href",
       "/admin/content/problems",
     );
 
-    // Initial auto-populated values for Quantitative Methods / Functions / Basic / Variant 1
-    expect(screen.getByLabelText("Stable Record ID")).toHaveValue("QM-01-B01");
-    expect(screen.getByLabelText("Subject ID Override")).toHaveValue("quantitative-methods");
-    expect(screen.getByLabelText("Topic ID Override")).toHaveValue("quantitative-methods-functions");
-
     // Conditional Multiple Choice visibility: hidden initially
     expect(screen.queryByLabelText("Choice 1")).not.toBeInTheDocument();
 
-    // Change Subject, Topic (filtered by Subject), Difficulty, Variant -> auto-updates subjectId, topicId, Record ID
+    // Change Subject, Topic (filtered by Subject), Difficulty -> auto-generates next unused ID (DM-02-I02)
     fireEvent.change(screen.getByLabelText("Subject"), {
       target: { value: "Discrete Mathematics" },
     });
@@ -518,15 +533,15 @@ describe("AdminContentEditor", () => {
 
     fireEvent.change(topicSelect, { target: { value: "Set Theory" } });
     fireEvent.change(screen.getByLabelText("Difficulty"), { target: { value: "Intermediate" } });
-    fireEvent.change(screen.getByLabelText("Variant (1–3)"), { target: { value: "2" } });
 
-    expect(screen.getByLabelText("Topic ID Override")).toHaveValue("discrete-mathematics-set-theory");
-    expect(screen.getByLabelText("Stable Record ID")).toHaveValue("DM-02-I02");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Stable Record ID")).toHaveValue("DM-02-I02"),
+    );
 
-    // Validate before completing required fields -> shows clear validation messages
-    fireEvent.click(screen.getByRole("button", { name: /validate content/i }));
+    // Step 1 validation prevents advancing until problem statement >= 8 chars
+    fireEvent.click(screen.getByRole("button", { name: /next: answer & hints/i }));
     expect(
-      await screen.findByText(/Learner-visible problem must be at least 8 characters/i),
+      await screen.findByText(/Enter a problem statement of at least 8 characters/i),
     ).toBeVisible();
 
     // Switch to Multiple Choice -> Answer Choices appear
@@ -539,11 +554,38 @@ describe("AdminContentEditor", () => {
     fireEvent.change(screen.getByLabelText("Question Title"), {
       target: { value: "Set intersection check" },
     });
-    fireEvent.change(screen.getByLabelText("Learner-Visible Problem"), {
+    fireEvent.change(screen.getByLabelText("Problem Statement"), {
       target: { value: "Find $A \\cap B$ when $A = \\{1, 2\\}$ and $B = \\{2, 3\\}$." },
     });
     fireEvent.change(screen.getByLabelText("Choice 1"), { target: { value: "$\\{2\\}$" } });
     fireEvent.change(screen.getByLabelText("Choice 2"), { target: { value: "$\\{1, 2, 3\\}$" } });
+
+    // Advance to Step 2: Lightweight Answer & Hints
+    fireEvent.click(screen.getByRole("button", { name: /next: answer & hints/i }));
+    expect(await screen.findByRole("button", { name: /Step 2: Answer & Hints/i })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // Only Expected Answer and Worked Solution Steps are visible by default; optional fields are inside collapsed details
+    const expectedAnswerInput = screen.getByLabelText(/Expected Answer/i);
+    const workedStepsInput = screen.getByLabelText(/Worked Solution Steps/i);
+    expect(expectedAnswerInput).toBeVisible();
+    expect(workedStepsInput).toBeVisible();
+    const optionalSummary = screen.getByText(/Optional: Hints, Formulas & Advanced Scoring/i);
+    expect(optionalSummary.closest("details")).not.toHaveAttribute("open");
+
+    fireEvent.change(expectedAnswerInput, { target: { value: "{2}" } });
+    fireEvent.change(workedStepsInput, {
+      target: { value: "Identify common elements in A and B.\nConclude {2}." },
+    });
+
+    // Advance to Step 3: Review & Save
+    fireEvent.click(screen.getByRole("button", { name: /next: review & save/i }));
+    expect(await screen.findByRole("button", { name: /Step 3: Review & Save/i })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
 
     // Live preview reflects title, problem text, and MC choices
     const preview = screen.getByLabelText("Live question preview");
@@ -551,29 +593,14 @@ describe("AdminContentEditor", () => {
     expect(within(preview).getByText("A.")).toBeVisible();
     expect(within(preview).getByText("B.")).toBeVisible();
 
-    // Fill Section 3 learning requirements
-    fireEvent.change(screen.getByLabelText(/Expected Concepts/i), {
-      target: { value: "Set intersection, set membership" },
-    });
-    fireEvent.click(await screen.findByLabelText(/ref-set-ops/i));
-    fireEvent.change(screen.getByLabelText(/Protected Worked Steps/i), {
-      target: { value: "Identify common elements in A and B.\nConclude {2}." },
-    });
-    fireEvent.change(screen.getByLabelText("Protected Final Answer"), {
-      target: { value: "{2}" },
-    });
-    fireEvent.change(screen.getByLabelText("Protected Interpretation"), {
-      target: { value: "Only 2 appears in both sets." },
-    });
-
-    // Validate passes
-    fireEvent.click(screen.getByRole("button", { name: /validate content/i }));
+    // Check Readiness passes with automatic fallbacks for optional Step 2 fields
+    fireEvent.click(screen.getByRole("button", { name: /check readiness/i }));
     expect(
-      await screen.findByText("All validation checks passed — ready to save."),
+      await screen.findByText(/All required checks passed/i),
     ).toBeVisible();
 
-    // Save via adminUpsertContent
-    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+    // Save as Draft -> auto-populates expectedConcepts, interpretation, answerSpecification, and matching formula
+    fireEvent.click(screen.getByRole("button", { name: /save as draft/i }));
     await waitFor(() =>
       expect(mocks.adminUpsertContent).toHaveBeenCalledWith({
         collection: "problems",
@@ -584,20 +611,66 @@ describe("AdminContentEditor", () => {
           subject: "Discrete Mathematics",
           topic: "Set Theory",
           difficulty: "Intermediate",
-          variant: 2,
           questionType: "multiple_choice",
           choices: ["$\\{2\\}$", "$\\{1, 2, 3\\}$"],
           formulaTheoremReferenceIds: ["ref-set-ops"],
           status: "draft",
+          privateSolution: expect.objectContaining({
+            expectedConcepts: ["Set Theory"],
+            finalAnswer: "{2}",
+            answerSpecification: { kind: "set", values: [2] },
+          }),
         }),
       }),
     );
 
-    // Switching back to Constructed Response hides Answer Choices again
-    fireEvent.change(screen.getByLabelText("Question Type"), {
-      target: { value: "constructed_response" },
+    // Submit for Approval -> stays on Step 3 and immediately reveals one-click Approve Problem card
+    fireEvent.click(screen.getByRole("button", { name: /submit for approval/i }));
+    await waitFor(() =>
+      expect(mocks.adminSubmitProblemValidation).toHaveBeenCalledWith("DM-02-I02"),
+    );
+    expect(await screen.findByText("Ready for Approval")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Step 3: Review & Save/i })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // One-click Approve Problem uses automatic validationDate, evidenceHash, and curriculum references
+    fireEvent.click(screen.getByRole("button", { name: /^Approve Problem$/i }));
+    await waitFor(() =>
+      expect(mocks.adminRecordProblemValidation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          problemId: "DM-02-I02",
+          syllabusReference: "Discrete Mathematics — Set Theory",
+          contentMatrixItem: "Set Theory (Intermediate)",
+          validatorName: "Ada Lovelace",
+          validatorRole: "Faculty Reviewer",
+          decision: "approved",
+        }),
+      ),
+    );
+    expect(await screen.findByText(/Problem approved and ready for students!/i)).toBeVisible();
+  });
+
+  it("produces schema-compliant approval payloads from buildAutoValidationPayload", async () => {
+    const payload = await buildAutoValidationPayload({
+      problemId: "QM-01-B01",
+      subject: "Quantitative Methods",
+      topic: "Functions",
+      difficulty: "Basic",
+      problemText: "Find $f(2)$ for $f(x) = x^2$.",
+      finalAnswer: "4",
+      decision: "approved",
     });
-    expect(screen.queryByLabelText("Choice 1")).not.toBeInTheDocument();
+
+    const parsed = recordProblemValidationSchema.safeParse({
+      ...payload,
+      requestId: "00000000-0000-4000-8000-000000000000",
+    });
+    expect(parsed.success).toBe(true);
+    expect(payload.evidenceHash.length).toBeGreaterThanOrEqual(16);
+    expect(payload.evidenceHash.length).toBeLessThanOrEqual(256);
+    expect(payload.validationDate).toBeGreaterThan(0);
   });
 
   it("loads existing problem with private solution, supports validation workflow, and guards unsaved changes", async () => {
@@ -634,15 +707,16 @@ describe("AdminContentEditor", () => {
     renderContentRoute("/admin/content/problems/edit/QM-01-B01");
 
     expect(await screen.findByDisplayValue("Slope check")).toBeInTheDocument();
-    expect(screen.getByLabelText("Protected Final Answer")).toHaveValue("3");
 
-    // Submit for faculty validation
-    fireEvent.click(screen.getByRole("button", { name: /submit for faculty validation/i }));
+    // Jump directly to Step 3 and submit for approval
+    fireEvent.click(screen.getByRole("button", { name: /Step 3: Review & Save/i }));
+    fireEvent.click(screen.getByRole("button", { name: /submit for approval/i }));
     await waitFor(() =>
       expect(mocks.adminSubmitProblemValidation).toHaveBeenCalledWith("QM-01-B01"),
     );
 
     // Unsaved changes guard when clicking Back
+    fireEvent.click(screen.getByRole("button", { name: /Step 1: Basic Info/i }));
     fireEvent.change(screen.getByLabelText("Question Title"), {
       target: { value: "Edited slope check" },
     });
@@ -664,9 +738,9 @@ describe("AdminContentEditor", () => {
       target: { value: "P(B) > 0" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /validate content/i }));
+    fireEvent.click(screen.getByRole("button", { name: /check readiness/i }));
     expect(
-      await screen.findByText("All validation checks passed — ready to save."),
+      await screen.findByText("All checks passed — ready to save."),
     ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
@@ -701,9 +775,9 @@ describe("AdminContentEditor", () => {
     fireEvent.change(screen.getByLabelText("Subject Description"), {
       target: { value: "Vector spaces and eigenvalues for demo." },
     });
-    fireEvent.click(screen.getByRole("button", { name: /validate content/i }));
+    fireEvent.click(screen.getByRole("button", { name: /check readiness/i }));
     expect(
-      await screen.findByText("All validation checks passed — ready to save."),
+      await screen.findByText("All checks passed — ready to save."),
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
     await waitFor(() =>
@@ -756,6 +830,6 @@ describe("AdminContentEditor", () => {
     });
     renderContentRoute("/admin/content/subjects/edit/quantitative-methods");
     expect(await screen.findByDisplayValue("Quantitative Methods")).toBeDisabled();
-    expect(screen.getByLabelText("Lifecycle Status")).toBeDisabled();
+    expect(screen.getByLabelText("Status")).toBeDisabled();
   });
 });

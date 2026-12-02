@@ -210,10 +210,16 @@ describe("frontend four-stage Socratic mapper", () => {
     expect(displaySessionStatus(null)).toBe("Unknown status");
 
     expect(displayContentCollectionLabel("formula_theorem_references")).toBe(
-      "Formulas & Theorems",
+      "Formulas",
     );
-    expect(displayCohortStateLabel("drain")).toBe(
-      "Finishing active sessions only",
+    expect(displayContentCollectionLabel("socratic_prompt_bank")).toBe(
+      "AI Hints & Prompts",
+    );
+    expect(displayCohortStateLabel("open")).toBe("Open");
+    expect(displayCohortStateLabel("closed")).toBe("Pause New Sessions");
+    expect(displayCohortStateLabel("drain")).toBe("Finish Ongoing Only");
+    expect(displayCohortStateLabel("write-freeze")).toBe(
+      "Maintenance Mode (Read-Only)",
     );
   });
 });

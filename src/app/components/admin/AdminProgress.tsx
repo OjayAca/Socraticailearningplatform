@@ -707,8 +707,8 @@ export function SecureAdminProgress() {
   return (
     <AdminShell active="progress">
       <PageTitle
-        title="Learner Progress Analytics"
-        description="Inspect learner mastery, ongoing and completed sessions, and Critical Thinking Scorecard performance."
+        title="Learner Progress"
+        description="Track student mastery, active and completed sessions, and Critical Thinking scores."
       />
 
       {error && (

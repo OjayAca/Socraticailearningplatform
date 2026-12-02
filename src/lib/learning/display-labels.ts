@@ -136,17 +136,17 @@ const CONTENT_COLLECTION_LABELS: Record<string, string> = {
   subjects: "Subjects",
   topics: "Topics",
   problems: "Problems",
-  formula_theorem_references: "Formulas & Theorems",
-  socratic_prompt_bank: "Socratic Prompts",
+  formula_theorem_references: "Formulas",
+  socratic_prompt_bank: "AI Hints & Prompts",
   misconception_categories: "Misconception Categories",
   difficulty_policies: "Difficulty Policies",
 };
 
 const COHORT_STATE_LABELS: Record<string, string> = {
-  closed: "Closed (new sessions paused)",
-  open: "Open for admitted students",
-  drain: "Finishing active sessions only",
-  "write-freeze": "All learning writes paused",
+  closed: "Pause New Sessions",
+  open: "Open",
+  drain: "Finish Ongoing Only",
+  "write-freeze": "Maintenance Mode (Read-Only)",
 };
 
 function humanizeToken(value: string): string {
