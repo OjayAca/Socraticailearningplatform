@@ -2,10 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SecureAdminContent } from "@/app/components/admin/AdminContentLibrary";
-import {
-  SecureAdminContentEditor,
-  buildAutoValidationPayload,
-} from "@/app/components/admin/AdminContentEditor";
+import { SecureAdminContentEditor } from "@/app/components/admin/AdminContentEditor";
+import { buildAutoValidationPayload } from "@/app/components/admin/auto-validation-payload";
 import { recordProblemValidationSchema } from "@/lib/learning/validation";
 
 const mocks = vi.hoisted(() => ({

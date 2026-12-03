@@ -35,8 +35,13 @@ export function LandingPage() {
 
   const [isScrolled, setIsScrolled] = useState(false);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
+  const showPublicLanding = !firebaseUser;
 
   useEffect(() => {
+    if (!showPublicLanding) {
+      return;
+    }
+
     const sentinel = topSentinelRef.current;
     if (!sentinel || typeof IntersectionObserver === "undefined") {
       return;
@@ -53,8 +58,11 @@ export function LandingPage() {
     );
 
     observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      observer.disconnect();
+      setIsScrolled(false);
+    };
+  }, [showPublicLanding]);
 
   if (firebaseUser && userProfile?.role) {
     return <Navigate to={getDashboardPath(userProfile.role)} replace />;
@@ -75,7 +83,13 @@ export function LandingPage() {
   }
 
   return (
-    <div className="public-page landing-page flex min-h-full w-full shrink-0 flex-col bg-[var(--lp-bg)] text-[var(--lp-ink)]">
+    <div className="public-page landing-page relative flex min-h-full w-full shrink-0 flex-col bg-[var(--lp-bg)] text-[var(--lp-ink)]">
+      {/* Top sentinel at y=0 of the scroll container to toggle scrolled header state */}
+      <div
+        ref={topSentinelRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute left-0 top-0 h-px w-full"
+      />
       {/* Borderless-at-top sticky header that gains clean separation on scroll */}
       <header
         className={`lp-transition-surface sticky top-0 z-50 w-full shrink-0 ${
@@ -163,13 +177,6 @@ export function LandingPage() {
       </header>
 
       <main id="top" className="relative">
-        {/* Top sentinel inside the scroll container to toggle scrolled header state */}
-        <div
-          ref={topSentinelRef}
-          aria-hidden="true"
-          className="pointer-events-none absolute left-0 top-0 h-px w-full"
-        />
-
         {/* Centered Monumental Hero + Interactive Workbench */}
         <section className="lp-drafting-grid relative -mt-16 overflow-x-clip pb-20 pt-24 sm:pb-24 sm:pt-28 lg:pt-32">
           <div className="mx-auto max-w-6xl px-4 text-center sm:px-6 lg:px-8">

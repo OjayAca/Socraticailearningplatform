@@ -37,13 +37,14 @@ import {
   type GetCurrentConsentNoticeResponse,
   type PersistentMisconceptionRecord,
 } from "@mindguide/contracts";
-import { ACHIEVEMENT_CATALOG, AchievementGrid } from "../AchievementGrid";
+import { ACHIEVEMENT_CATALOG } from "../achievement-catalog";
+import { AchievementGrid } from "../AchievementGrid";
+import { UserAvatarBadge } from "../UserAvatarBadge";
 import {
   AVATAR_COLOR_OPTIONS,
   AVATAR_ICON_OPTIONS,
   DEFAULT_USER_AVATAR,
-  UserAvatarBadge,
-} from "../UserAvatarBadge";
+} from "../user-avatar-options";
 import { Alert } from "../ui/alert";
 
 function formatTopicTitle(topicKey: string): string {

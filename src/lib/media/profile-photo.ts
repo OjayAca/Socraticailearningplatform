@@ -1,4 +1,4 @@
-export const SUPPORTED_PROFILE_PHOTO_MIME_TYPES = [
+const SUPPORTED_PROFILE_PHOTO_MIME_TYPES = [
   "image/jpeg",
   "image/png",
   "image/webp",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowRight, Check, LockKeyhole } from "lucide-react";
 import { Link } from "react-router";
 import {
@@ -10,6 +10,7 @@ import {
   type EditorialBenefitItem,
   type SupportLadderTier,
 } from "./landing-data";
+import { getNextRovingIndex } from "./roving-focus";
 
 function BenefitGlyph({ id }: { id: EditorialBenefitItem["id"] }) {
   if (id === "reasoning") {
@@ -98,10 +99,36 @@ function BenefitGlyph({ id }: { id: EditorialBenefitItem["id"] }) {
 export function EditorialBenefitsSection() {
   const [selectedTierId, setSelectedTierId] =
     useState<SupportLadderTier["id"]>("nudge");
+  const tierIdPrefix = useId();
+  const tierTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const activeTier =
     SUPPORT_LADDER_TIERS.find((tier) => tier.id === selectedTierId) ??
     SUPPORT_LADDER_TIERS[0];
+  const tierPanelId = `${tierIdPrefix}-tier-panel`;
+  const activeTierTabId = `${tierIdPrefix}-tier-tab-${activeTier.id}`;
+
+  const handleTierKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    const nextIndex = getNextRovingIndex(
+      event.key,
+      index,
+      SUPPORT_LADDER_TIERS.length,
+      "horizontal",
+    );
+    if (nextIndex === null) {
+      return;
+    }
+    const nextTier = SUPPORT_LADDER_TIERS[nextIndex];
+    if (!nextTier) {
+      return;
+    }
+    event.preventDefault();
+    setSelectedTierId(nextTier.id);
+    tierTabRefs.current[nextIndex]?.focus();
+  };
 
   return (
     <section
@@ -132,15 +159,22 @@ export function EditorialBenefitsSection() {
               aria-label="Progressive hint tiers"
               className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[var(--lp-surface-muted)] p-1 sm:grid-cols-4"
             >
-              {SUPPORT_LADDER_TIERS.map((tier) => {
+              {SUPPORT_LADDER_TIERS.map((tier, index) => {
                 const isSelected = tier.id === activeTier.id;
                 return (
                   <button
                     key={tier.id}
+                    ref={(el) => {
+                      tierTabRefs.current[index] = el;
+                    }}
+                    id={`${tierIdPrefix}-tier-tab-${tier.id}`}
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
+                    aria-controls={tierPanelId}
+                    tabIndex={isSelected ? 0 : -1}
                     onClick={() => setSelectedTierId(tier.id)}
+                    onKeyDown={(event) => handleTierKeyDown(event, index)}
                     className={`lp-sm lp-transition-surface min-h-10 rounded-lg px-2.5 py-2 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lp-accent)] ${
                       isSelected
                         ? "bg-[var(--lp-surface)] text-[var(--lp-ink)] shadow-sm"
@@ -154,8 +188,12 @@ export function EditorialBenefitsSection() {
             </div>
 
             <div
+              id={tierPanelId}
+              role="tabpanel"
+              aria-labelledby={activeTierTabId}
+              tabIndex={0}
               aria-live="polite"
-              className="mt-5 border-l-2 border-[var(--lp-accent)] pl-4"
+              className="mt-5 rounded-r-lg border-l-2 border-[var(--lp-accent)] pl-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lp-accent)]"
             >
               <p className="lp-sm font-semibold text-[var(--lp-accent)]">
                 {activeTier.stageNote}
@@ -204,7 +242,30 @@ export function EditorialBenefitsSection() {
  */
 export function FourStagesSection() {
   const [activeIndex, setActiveIndex] = useState<number>(0);
+  const stageIdPrefix = useId();
+  const stageTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeStage = STAGE_SPECIMENS[activeIndex] ?? STAGE_SPECIMENS[0];
+  const stagePanelId = `${stageIdPrefix}-stage-panel`;
+  const activeStageTabId = `${stageIdPrefix}-stage-tab-${activeStage.id}`;
+  const isUnlockedStage = activeStage.id === "interpretation";
+
+  const handleStageKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    const nextIndex = getNextRovingIndex(
+      event.key,
+      index,
+      STAGE_SPECIMENS.length,
+      "vertical",
+    );
+    if (nextIndex === null) {
+      return;
+    }
+    event.preventDefault();
+    setActiveIndex(nextIndex);
+    stageTabRefs.current[nextIndex]?.focus();
+  };
 
   return (
     <section
@@ -228,6 +289,7 @@ export function FourStagesSection() {
           <div
             role="tablist"
             aria-label="Socratic solver stages"
+            aria-orientation="vertical"
             className="divide-y divide-white/12 border-y border-white/12"
           >
             {STAGE_SPECIMENS.map((stage, index) => {
@@ -235,10 +297,17 @@ export function FourStagesSection() {
               return (
                 <button
                   key={stage.id}
+                  ref={(el) => {
+                    stageTabRefs.current[index] = el;
+                  }}
+                  id={`${stageIdPrefix}-stage-tab-${stage.id}`}
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
+                  aria-controls={stagePanelId}
+                  tabIndex={isSelected ? 0 : -1}
                   onClick={() => setActiveIndex(index)}
+                  onKeyDown={(event) => handleStageKeyDown(event, index)}
                   className={`lp-transition-surface flex w-full items-start gap-4 px-3 py-5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
                     isSelected
                       ? "bg-white/[0.06]"
@@ -267,8 +336,12 @@ export function FourStagesSection() {
 
           {/* Adjacent stage specimen sheet */}
           <div
+            id={stagePanelId}
+            role="tabpanel"
+            aria-labelledby={activeStageTabId}
+            tabIndex={0}
             aria-live="polite"
-            className="rounded-2xl border border-white/14 bg-[var(--lp-navy-stage-surface)] p-6 sm:p-8"
+            className="rounded-2xl border border-white/14 bg-[var(--lp-navy-stage-surface)] p-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 sm:p-8"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/12 pb-4">
               <p className="lp-display lp-body font-semibold text-white">
@@ -299,11 +372,26 @@ export function FourStagesSection() {
               </div>
             </div>
 
-            <div className="mt-7 flex items-center gap-2.5 border-t border-white/12 pt-5 text-amber-300">
-              <LockKeyhole className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <p className="lp-sm font-semibold">
-                Worked solution unlocks after reasoning
-              </p>
+            <div
+              className={`mt-7 flex items-center gap-2.5 border-t border-white/12 pt-5 ${
+                isUnlockedStage ? "text-emerald-300" : "text-amber-300"
+              }`}
+            >
+              {isUnlockedStage ? (
+                <>
+                  <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <p className="lp-sm font-semibold">
+                    All four stages verified — worked solution and rubric unlocked
+                  </p>
+                </>
+              ) : (
+                <>
+                  <LockKeyhole className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <p className="lp-sm font-semibold">
+                    Worked solution unlocks after reasoning
+                  </p>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -370,15 +458,25 @@ export function FormativeTrustSection() {
                       {row.score} / {row.maxScore}
                     </p>
                   </div>
-                  <div
+                  <svg
+                    viewBox="0 0 100 6"
+                    preserveAspectRatio="none"
                     aria-hidden="true"
-                    className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--lp-surface-muted)]"
+                    className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full"
                   >
-                    <div
-                      className="h-full rounded-full bg-[var(--lp-accent)]"
-                      style={{ width: `${widthPercent}%` }}
+                    <rect
+                      width="100"
+                      height="6"
+                      rx="3"
+                      fill="var(--lp-surface-muted)"
                     />
-                  </div>
+                    <rect
+                      width={widthPercent}
+                      height="6"
+                      rx="3"
+                      fill="var(--lp-accent)"
+                    />
+                  </svg>
                   <p className="lp-sm mt-2 flex items-start gap-2 text-[var(--lp-muted)]">
                     <Check
                       className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lp-accent)]"
