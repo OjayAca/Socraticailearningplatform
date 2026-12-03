@@ -1,6 +1,7 @@
 @import './tailwind.css';
 @import './theme.css';
 @import './responsive.css';
+@import './landing.css';
 
 @media print {
   body:has(.print-report) * {

@@ -22,7 +22,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <head>
       <link rel="preconnect" href="https://fonts.googleapis.com" />
       <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-      <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+      <link
+        href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
     </head>
     {/* Grammar extensions can add body attributes before React hydrates. */}
     <body suppressHydrationWarning style={{ height: "100%", margin: 0, fontFamily: "'Inter', system-ui, -apple-system, sans-serif" }}>
