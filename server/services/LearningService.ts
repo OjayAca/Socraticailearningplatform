@@ -13,7 +13,13 @@ import { reserveTutorQuota } from "../tutor-quota";
 import { updateMisconceptionProfile, resolveAdaptivePolicy, type ManagedDifficultyPolicyRecord } from "../learning-policy";
 import { nextLearningProgress } from "../../src/lib/learning/session-state";
 import { AI_WORKFLOW_VERSION, PROMPT_VERSION, RUBRIC_VERSION, allowedSupport, checkMath, correctiveTurn, exposesAnswer, extractTurnQuestion, formatTurnMessage, initialGates, projection, recommendation, scoreSchema, stageQuestions, turnSchema, visualExposesAnswer, type DeterministicChecks, type Score, type Tutor, type TutorContext, type Turn } from "../gemini";
-import { selectAutoDetectedTopic, validateAndBuildIntakeReference, type IntakeResolutionSource } from "../problem-intake";
+import {
+  BASIC_ARITHMETIC_REDIRECT_MESSAGE,
+  isStandaloneBasicArithmetic,
+  selectAutoDetectedTopic,
+  validateAndBuildIntakeReference,
+  type IntakeResolutionSource,
+} from "../problem-intake";
 import { asksForHint, hasExplicitVerification, isBareMethodSelection, responseOutcome, stageHint, validateJustificationBySubject } from "../tutor-dialogue";
 import { digest, ensure, ServiceError, type Env, type RecordDoc, type Store } from "../platform";
 
@@ -141,6 +147,9 @@ export class LearningService {
     }
 
     if (deterministicError) {
+      if (isStandaloneBasicArithmetic(input.question, input.questionLatex)) {
+        throw new ServiceError(422, "invalid-problem", BASIC_ARITHMETIC_REDIRECT_MESSAGE);
+      }
       if (!this.tutor.analyzeProblem) {
         throw new ServiceError(422, "invalid-problem", deterministicError.message);
       }

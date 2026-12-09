@@ -4,7 +4,12 @@ import { VALIDATED_SUBJECTS, VALIDATED_TOPICS } from "@/data/validated-curriculu
 import { LearningService } from "../../server/services/LearningService";
 import type { Env } from "../../server/platform";
 import { GeminiTutor, type Turn } from "../../server/gemini";
-import { normalizeIntakePayload } from "../../server/problem-intake";
+import {
+  BASIC_ARITHMETIC_REDIRECT_MESSAGE,
+  isStandaloneBasicArithmetic,
+  normalizeIntakePayload,
+  PROBLEM_INTAKE_SYSTEM_PROMPT,
+} from "../../server/problem-intake";
 import { evaluateConditionEquivalence } from "../../server/tutor-dialogue";
 import { MemoryStore } from "../helpers/memory-learning-store";
 
@@ -438,5 +443,85 @@ describe("free-form natural-language problem intake", () => {
     expect(latexOnly.session.subjectId).toBe("discrete-mathematics");
     expect(latexOnly.session.topicId).toBe("discrete-mathematics-logic");
     expect(analyzeProblem.mock.calls[1][0].allowedTopics.length).toBe(VALIDATED_TOPICS.length);
+  });
+
+  it("identifies standalone basic arithmetic across text, word operators, and LaTeX without false positives", () => {
+    const positiveCases: Array<[string, string?]> = [
+      ["what is 5 + 5?"],
+      ["5 + 5"],
+      ["What's 12 * 4?"],
+      ["calculate (10 - 2) / 4"],
+      ["5 + 5 = ?"],
+      ["what is 5 plus 5?"],
+      ["add 5 and 5"],
+      ["subtract 3 from 10"],
+      ["multiply 4 by 6"],
+      ["divide 20 by 4"],
+      ["", "5 \\times 5"],
+      ["", "\\frac{10}{2} + 3"],
+      ["12 × 4"],
+      ["20 ÷ 5"],
+    ];
+
+    for (const [question, latex] of positiveCases) {
+      expect(isStandaloneBasicArithmetic(question, latex), `Expected true for "${question}" / "${latex ?? ""}"`).toBe(
+        true,
+      );
+    }
+
+    const negativeCases: Array<[string, string?]> = [
+      ["Given f(x) = 2x + 3, find f(5)."],
+      ["Find the mean of 4, 8, and 12."],
+      ["product: 3, 4"],
+      ["5! / (2! * 3!)"],
+      ["What is 2^5?"],
+      ["42"],
+      ["-5"],
+      ["5 +"],
+      ["5 5"],
+      ["A box has 5 red balls and 5 blue balls. What is the probability of drawing a red ball?"],
+      ["Evaluate p AND q when p=true and q=false."],
+    ];
+
+    for (const [question, latex] of negativeCases) {
+      expect(isStandaloneBasicArithmetic(question, latex), `Expected false for "${question}" / "${latex ?? ""}"`).toBe(
+        false,
+      );
+    }
+  });
+
+  it("redirects standalone basic arithmetic cleanly before calling AI or creating a session", async () => {
+    await expect(
+      service.operation("startLearningSession", {
+        mode: "free_form",
+        question: "what is 5 + 5?",
+        requestId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "invalid-problem",
+      message: BASIC_ARITHMETIC_REDIRECT_MESSAGE,
+    });
+
+    await expect(
+      service.operation("previewVerifiedProblem", {
+        question: "",
+        questionLatex: "5 \\times 5",
+        requestId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "invalid-problem",
+      message: BASIC_ARITHMETIC_REDIRECT_MESSAGE,
+    });
+
+    expect(analyzeProblem).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+    expect(await db.query("sessions")).toHaveLength(0);
+  });
+
+  it("aligns PROBLEM_INTAKE_SYSTEM_PROMPT with the answer-free basic arithmetic redirect", () => {
+    expect(PROBLEM_INTAKE_SYSTEM_PROMPT).toContain(BASIC_ARITHMETIC_REDIRECT_MESSAGE);
+    expect(PROBLEM_INTAKE_SYSTEM_PROMPT).toContain("Never compute or reveal the numeric answer in rejectionReason");
   });
 });
