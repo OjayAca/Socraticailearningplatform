@@ -118,20 +118,31 @@ export function ProblemStatementText({
   problemLatex,
 }: ProblemStatementTextProps) {
   const trimmedLatex = problemLatex?.trim();
-  if (
-    typeof problemText === "string" &&
-    problemText.length > 0 &&
-    trimmedLatex &&
-    problemText.split("[math]").length === 2
-  ) {
-    const [before, after] = problemText.split("[math]");
-    return (
-      <span>
-        {before && <FormattedMathText text={before} />}
-        <MathText latex={trimmedLatex} />
-        {after && <FormattedMathText text={after} />}
-      </span>
-    );
+  if (trimmedLatex) {
+    if (
+      typeof problemText === "string" &&
+      problemText.length > 0 &&
+      problemText.split("[math]").length === 2
+    ) {
+      const [before, after] = problemText.split("[math]");
+      return (
+        <span>
+          {before && <FormattedMathText text={before} />}
+          <MathText latex={trimmedLatex} />
+          {after && <FormattedMathText text={after} />}
+        </span>
+      );
+    }
+    const trimmedText = typeof problemText === "string" ? problemText.trim() : "";
+    if (trimmedText) {
+      return (
+        <span>
+          <FormattedMathText text={trimmedText} />{" "}
+          <MathText latex={trimmedLatex} />
+        </span>
+      );
+    }
+    return <MathText latex={trimmedLatex} />;
   }
   return <FormattedMathText text={question ?? problemText ?? ""} />;
 }

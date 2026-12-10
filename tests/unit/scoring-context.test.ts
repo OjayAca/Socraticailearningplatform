@@ -64,6 +64,45 @@ describe("scoring context after corrected reasoning", () => {
     expect(tutoring.conversation.some(m=>m.role==="student")).toBe(true);
   });
 
+  it("compacts verbose multi-turn tutoring context under 32,000 chars without dropping current response or checks", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ candidates: [{ finishReason: "MAX_TOKENS" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const longTutorContext = structuredClone(captured);
+      longTutorContext.intent = "answer";
+      longTutorContext.response = { plainText: "A^c = {1, 2, 4, 5, 7, 8, 10, 11}", latex: "A^c = U \\setminus A" };
+      longTutorContext.deterministicChecks = { mathResult: "correct" };
+      longTutorContext.reference.sourceGuidance = {
+        assumptions: "Universe U = {1..12}. ".repeat(120),
+        approvedStatements: Array.from({ length: 10 }, (_, idx) => `Theorem ${idx}: `.repeat(40)),
+        expectedReasoning: "Step-by-step expected reasoning. ".repeat(150),
+      };
+      for (let index = 0; index < 12; index += 1) {
+        longTutorContext.messages.push({
+          id: `tutor-${index}`,
+          role: index % 2 === 0 ? "assistant" : "student",
+          phase: "guided_computation_or_proof",
+          text: `Turn ${index} detailed explanation. `.repeat(90),
+        });
+      }
+
+      expect(JSON.stringify(educationalContext(longTutorContext)).length + SYSTEM_PROMPT.length + 4096).toBeGreaterThan(32000);
+
+      await expect(new GeminiTutor(env).generate(longTutorContext)).rejects.toThrow("incomplete");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      const serialized = body.contents[0].parts[0].text;
+      const sent = JSON.parse(serialized);
+      expect(SYSTEM_PROMPT.length + serialized.length + JSON.stringify(body.generationConfig.responseJsonSchema).length + 4096).toBeLessThanOrEqual(32000);
+      expect(sent.response).toEqual(longTutorContext.response);
+      expect(sent.deterministicChecks).toEqual({ mathResult: "correct" });
+      expect(sent.reference.finalAnswer).toBe(longTutorContext.reference.finalAnswer);
+      expect(sent.remainingMasteryDimensions.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("compacts verbose tutor dialogue and reference extras when multi-turn scoring exceeds 32,000 chars without dropping learner evidence", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ candidates: [{ finishReason: "MAX_TOKENS" }] }));
     vi.stubGlobal("fetch", fetchMock);

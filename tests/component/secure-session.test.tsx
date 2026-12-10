@@ -841,4 +841,28 @@ describe("SecureSession AI workflow v6 workflow", () => {
     expect(container.textContent).not.toContain("$P(A)");
     expect(container.textContent).not.toContain("$\\frac");
   });
+
+  it("allows ending an active session early with confirmation and resets stale save status on reload", async () => {
+    mocks.getDoc.mockResolvedValue(sessionSnapshot("new-session"));
+    mocks.evaluatePhaseResponse.mockRejectedValueOnce(new Error("Temporary save error"));
+    mocks.abandonLearningSession.mockResolvedValue({
+      session: projectedSession({ status: "abandoned", revision: 1 }),
+    });
+
+    renderSession("new-session");
+    const composer = await screen.findByLabelText("Message your tutor");
+    fireEvent.change(composer, { target: { value: "My first step." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Temporary save error");
+    expect(screen.getByText("Unable to save. Try again.")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved progress" }));
+    await waitFor(() => expect(screen.queryByText("Unable to save. Try again.")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "End early" }));
+    expect(await screen.findByRole("alertdialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "End session early" }));
+    await waitFor(() => expect(mocks.abandonLearningSession).toHaveBeenCalledWith("new-session"));
+    expect(await screen.findByRole("heading", { name: "Learning history" })).toBeVisible();
+  });
 });

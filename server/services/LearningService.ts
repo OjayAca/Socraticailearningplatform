@@ -1,6 +1,7 @@
 import type { OwnProblemInput, ProblemAnalysisTopicOption, ReasoningPhase, SolverStage, Subject } from "../../packages/contracts/src/index";
 import { CUSTOM_FAMILIES } from "../../src/lib/learning/custom-problem-config";
 import { studentOperationResult } from "../../src/lib/learning/student-response";
+import { formatStudentMessageText } from "../../src/lib/learning/student-message-format";
 import { containsExcludedContent, isValidatedTopic, VALIDATED_TOPICS, type CurriculumSubtopic } from "../../src/data/validated-curriculum";
 import "server-only";
 import { REASONING_PHASES, SCHEMA_VERSION, SOLVER_STAGE_PHASES, solverStageForPhase } from "../../packages/contracts/src/index";
@@ -571,7 +572,7 @@ export class LearningService {
     const userMessageId = `${input.requestId}_student`;
     if (name === "evaluatePhaseResponse") {
       const messageDoc = await this.db.get(`${session!.path}/messages/${userMessageId}`);
-      if (!messageDoc.data) reservation.push({doc:messageDoc,data:{id:userMessageId,role:"student",phase:s.currentPhase,intent:explicitHelp ? "help" : input.intent ?? "answer",text:[input.response.plainText,input.response.latex].filter(Boolean).join("\n"),createdAt:stamp()}});
+      if (!messageDoc.data) reservation.push({doc:messageDoc,data:{id:userMessageId,role:"student",phase:s.currentPhase,intent:explicitHelp ? "help" : input.intent ?? "answer",text:formatStudentMessageText(input.response.plainText,input.response.latex),createdAt:stamp()}});
     }
     await this.db.commit(reservation);
     try {
@@ -731,9 +732,11 @@ export class LearningService {
         const proposedAccepted = turn.accepted;
 
         if (answer && turn.accepted && turn.confidence === "high" && turn.category === "none"
-          && !turn.evidence.some(item => item.trim()) && Boolean(turn.message?.trim())
-          && input.response.plainText.trim().length >= 3) {
-          turn.evidence = [input.response.plainText.trim().slice(0, 240)];
+          && !turn.evidence.some(item => item.trim()) && Boolean(turn.message?.trim())) {
+          const fallbackEvidence = [input.response?.plainText?.trim(), input.response?.latex?.trim()].filter(Boolean).join(" ");
+          if (Boolean(input.response?.latex?.trim()) || (input.response?.plainText?.trim().length ?? 0) >= 3) {
+            turn.evidence = [fallbackEvidence.slice(0, 240)];
+          }
         }
         if (answer && turn.outcome && turn.outcome !== "correct_complete") {
           turn.accepted = false;
@@ -1100,7 +1103,7 @@ export class LearningService {
         if (reference) { problem = candidate; break; }
       }
       if (!problem) throw new ServiceError(422, "question-bank-exhausted",
-        `No unanswered, approved question with a verified reference is available at ${level}. Choose another difficulty or topic.`);
+        `No unanswered, approved question with a verified reference is available at your current ${level} level for this topic. Choose another topic or enter your own problem.`);
     } else {
       ensure(own, "Validate your problem before starting.", 422);
       reference = own.reference;

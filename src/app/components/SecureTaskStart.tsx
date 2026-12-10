@@ -29,6 +29,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { MathInput } from "./MathInput";
 import { ProblemMediaCapture } from "./ProblemMediaCapture";
 import { customGuidance } from "@/lib/learning/custom-problem-config";
+import { displayAdaptiveReason } from "@/lib/learning/display-labels";
 import { hasMinimumOwnProblemContent } from "@/lib/learning/validation";
 import { StudentShell } from "./StudentShell";
 import { Alert } from "./ui/alert";
@@ -339,8 +340,9 @@ export function SecureTaskStart() {
             {notice?.summary}
           </p>
           <div className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-            Practice feedback is calculated in your browser. Learning records
-            follow the retention policy described in the notice.
+            Formative AI practice feedback is generated on the MINDGUIDE server
+            under this privacy notice and is not an official academic grade.
+            Learning records follow the retention policy described in the notice.
           </div>
           <label className="mt-6 flex items-start gap-3 text-sm font-medium text-slate-700 dark:text-slate-300">
             <input
@@ -608,8 +610,9 @@ export function SecureTaskStart() {
                           </div>
                         </div>
                         <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                          {recommendation?.reason ??
-                            "Adaptive assignment starts at Basic. Complete 3 distinct sessions in this topic to evaluate advancement."}
+                          {recommendation?.reason
+                            ? displayAdaptiveReason(recommendation.reason)
+                            : "Adaptive assignment starts at Basic. Complete 3 distinct sessions in this topic to evaluate advancement."}
                         </p>
                       </section>
                     )}

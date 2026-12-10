@@ -80,6 +80,16 @@ export async function submitLearningSession(sessionId: string, revision: number)
   return call("submitLearningSession", { sessionId, revision, requestId: newRequestId() });
 }
 
+/**
+ * Ends an active learning session early so the learner can start a different problem in the topic.
+ *
+ * @param sessionId - Identifier of the active session to abandon.
+ * @returns Updated session projection with `abandoned` status.
+ */
+export async function abandonLearningSession(sessionId: string): Promise<SessionMutationResponse> {
+  return call("abandonLearningSession", { sessionId, requestId: newRequestId() });
+}
+
 export async function createFollowUpSession(sessionId: string): Promise<SessionMutationResponse> {
   return call("createFollowUpSession", { sessionId, requestId: newRequestId() });
 }
@@ -170,6 +180,33 @@ export async function adminExportReport(
 
 }
 
+function readPendingRequestId(key: string): string | null {
+  try {
+    const pending = sessionStorage.getItem(key);
+    if (!pending) return null;
+    const stored = JSON.parse(pending) as { requestId?: unknown };
+    return typeof stored.requestId === "string" ? stored.requestId : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingRequestId(key: string, requestId: string, input: Record<string, unknown>): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ requestId, input }));
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
+
+function removePendingRequestId(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors in restricted browsing modes.
+  }
+}
+
 async function call<TRequest, TResponse>(name: string, input: TRequest): Promise<TResponse> {
   const payload = input && typeof input === "object" ? { ...input } as Record<string, unknown> : null;
   let pendingKey: string | null = null;
@@ -177,16 +214,19 @@ async function call<TRequest, TResponse>(name: string, input: TRequest): Promise
     const { requestId: _requestId, ...values } = payload;
     const fingerprint = stableInput(values);
     pendingKey = `mindguide.pending.${auth?.currentUser?.uid ?? "anonymous"}.${name}.${fingerprint}`;
-    const pending = sessionStorage.getItem(pendingKey);
-    if (pending) { const stored = JSON.parse(pending); payload.requestId = stored.requestId; }
-    else sessionStorage.setItem(pendingKey, JSON.stringify({ requestId: payload.requestId, input: values }));
+    const storedRequestId = readPendingRequestId(pendingKey);
+    if (storedRequestId) {
+      payload.requestId = storedRequestId;
+    } else {
+      writePendingRequestId(pendingKey, payload.requestId, values);
+    }
   }
   try {
     const operation = AI_OPERATIONS.has(name) ? aiOperation : name.startsWith("admin") || name === "getPilotStatus"
       ? (await import("./admin-service")).adminOperation
       : (await import("./learning-service")).learningOperation;
     const result = await operation(name, validateOperation(name, payload ?? input));
-    if (pendingKey && !(name == "adminPublishAnnouncement" && result?.complete === false)) sessionStorage.removeItem(pendingKey);
+    if (pendingKey && !(name == "adminPublishAnnouncement" && result?.complete === false)) removePendingRequestId(pendingKey);
     if (!/^(get|preview|adminQuery|adminCatalog|check)/.test(name)) invalidateViews();
     return result as TResponse;
   } catch (error) {

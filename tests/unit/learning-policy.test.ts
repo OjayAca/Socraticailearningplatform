@@ -239,5 +239,8 @@ describe("topic mastery policy",()=>{
     const defaultDrops = recommendDifficulty("Intermediate", arithmeticOnlySessions, 6, "topic");
     expect(defaultDrops.recommendedDifficulty).toBe("Basic");
     expect(defaultDrops.decision).toBe("remediation");
+    expect(defaultDrops.reason).toContain("Step back for reinforcement:");
+    expect(defaultDrops.reason).toContain("Computational Error");
+    expect(defaultDrops.reason).not.toContain("computational_error");
   });
 });

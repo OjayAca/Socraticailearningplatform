@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 import type { TutorVisual, TutorVisualPart } from "@mindguide/contracts";
-import { FormattedMathText } from "../MathText";
+import { FormattedMathText, MathText } from "../MathText";
 import { ConceptMapVisual } from "./ConceptMapVisual";
 import { DistributionPlotVisual } from "./DistributionPlotVisual";
 import { FunctionGraphVisual } from "./FunctionGraphVisual";
@@ -9,6 +9,22 @@ import { ProbabilityTreeVisual } from "./ProbabilityTreeVisual";
 import { TruthTableVisual } from "./TruthTableVisual";
 import { VISUAL_KIND_LABELS, getAccentPalette } from "./visual-theme";
 import { VennDiagramVisual } from "./VennDiagramVisual";
+
+const DELIMITED_FORMULA_RE = /(?:\$[^$\n]+\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\])/;
+const MATH_FORMULA_SYNTAX_RE = /(?:\\[a-zA-Z]+|[=^_{}<>+\-*/×÷|∈⊆∪∩¬∧∨])/;
+const MULTI_WORD_PROSE_RE = /\b[a-z]{3,}\s+[a-z]{3,}\s+[a-z]{3,}\b/i;
+
+function renderVisualFormula(formula: string) {
+  const trimmed = formula.trim();
+  if (
+    !DELIMITED_FORMULA_RE.test(trimmed) &&
+    MATH_FORMULA_SYNTAX_RE.test(trimmed) &&
+    !MULTI_WORD_PROSE_RE.test(trimmed)
+  ) {
+    return <MathText latex={trimmed} />;
+  }
+  return <FormattedMathText text={trimmed} />;
+}
 
 /** Props for {@link InteractiveVisualCard}. */
 export interface InteractiveVisualCardProps {
@@ -153,7 +169,7 @@ export function InteractiveVisualCard({ visual }: InteractiveVisualCardProps) {
                   </span>
                   {selectedPart.formula && (
                     <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${getAccentPalette(selectedPart.accent).badge}`}>
-                      <FormattedMathText text={selectedPart.formula} />
+                      {renderVisualFormula(selectedPart.formula)}
                     </span>
                   )}
                 </div>

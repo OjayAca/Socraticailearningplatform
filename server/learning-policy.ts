@@ -1,10 +1,11 @@
-import type {
-  AdaptiveDecisionLabel,
-  DiagnosisCategory,
-  Difficulty,
-  PersistentMisconceptionRecord,
-  Subject,
-  TopicMasteryStatus,
+import {
+  DIAGNOSIS_CATEGORY_LABELS,
+  type AdaptiveDecisionLabel,
+  type DiagnosisCategory,
+  type Difficulty,
+  type PersistentMisconceptionRecord,
+  type Subject,
+  type TopicMasteryStatus,
 } from "../packages/contracts/src/index";
 
 /** Versioned formative policy. Threshold changes require an explicit policy revision. */
@@ -423,11 +424,23 @@ export function recommendDifficulty(
     : Math.max(0, policy.minimumSessions - recent.length);
 
   const recommendedDifficulty = levels[Math.max(0,Math.min(2,levels.indexOf(current)+change))];
-  const focusNote = evidence.misconceptions.length ? ` Recorded focus areas: ${evidence.misconceptions.join(", ")}.` : "";
+  const decisionReasonPrefixes: Record<string, string> = {
+    maintain_insufficient_evidence: "More practice needed before advancing",
+    maintain_mixed_evidence: "Keep practicing at this level",
+    advance: "Ready to advance",
+    remediation: "Step back for reinforcement",
+  };
+  const friendlyDecision = decisionReasonPrefixes[decision] ?? "Keep practicing at this level";
+  const friendlyMisconceptions = evidence.misconceptions.map(
+    category => DIAGNOSIS_CATEGORY_LABELS[category as DiagnosisCategory] ?? category.replace(/_/g, " "),
+  );
+  const focusNote = friendlyMisconceptions.length
+    ? ` Recorded focus areas: ${friendlyMisconceptions.join(", ")}.`
+    : "";
   return {
     recommendedDifficulty,
     confidence: recent.length < policy.minimumSessions ? ("low" as const) : ("medium" as const),
-    reason: `${decision}: ${recent.length}/${policy.minimumSessions} required distinct completed ${current} sessions in this topic; ${Math.round(evidence.accuracy ?? 0)}% accuracy, ${Math.round(evidence.reasoning ?? 0)}% reasoning, ${evidence.independentSessions} with limited assistance. ${change < 0 ? "Review the difficult reasoning steps before retrying." : "Question availability never changes this recommendation."}${focusNote}`,
+    reason: `${friendlyDecision}: ${recent.length}/${policy.minimumSessions} required distinct completed ${current} sessions in this topic; ${Math.round(evidence.accuracy ?? 0)}% accuracy, ${Math.round(evidence.reasoning ?? 0)}% reasoning, ${evidence.independentSessions} with limited assistance. ${change < 0 ? "Review the difficult reasoning steps before retrying." : "Question availability never changes this recommendation."}${focusNote}`,
     decision,
     decisionLabel,
     masteryStatus,

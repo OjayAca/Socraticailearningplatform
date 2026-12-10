@@ -73,9 +73,6 @@ service cloud.firestore {
     function ownSession(id) {
       return verifiedActive() && get(/databases/$(database)/documents/sessions/$(id)).data.studentId == request.auth.uid;
     }
-    function ownSessionAfter(id) {
-      return active() && getAfter(/databases/$(database)/documents/sessions/$(id)).data.studentId == request.auth.uid;
-    }
     function validAlertCategories(value) {
       return value is map
         && value.keys().hasOnly(['scorecardReady', 'sessionReviews', 'achievements'])

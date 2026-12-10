@@ -23,7 +23,7 @@ import {
 import { dashboardProgress, sessionTime } from "@/lib/learning/dashboard-progress";
 import { peekView, watchView } from "@/lib/view-cache";
 import { db } from "@/lib/firebase";
-import { createFollowUpSession } from "@/lib/secure-api";
+import { abandonLearningSession, createFollowUpSession } from "@/lib/secure-api";
 import {
   isResumableLearningSession,
   learnerSessionDestination,
@@ -35,6 +35,7 @@ import { SettingsContent } from "./student/SettingsContent";
 import { StudentShell } from "./StudentShell";
 import { ScorecardDetails } from "./ScorecardDetails";
 import { Alert } from "./ui/alert";
+import { ConfirmDialog } from "./ui/confirm-dialog";
 import { ListRowSkeleton, Skeleton } from "./ui/skeleton";
 
 type SessionsState = { sessions: Record<string, any>[]; loading: boolean; error: string | null };
@@ -284,6 +285,9 @@ export function SecureStudentHistory() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>("all");
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
+  const [pendingAbandonSession, setPendingAbandonSession] = useState<Record<string, unknown> | null>(null);
+  const [abandoning, setAbandoning] = useState(false);
+  const [abandonError, setAbandonError] = useState<string | null>(null);
   const { sessions, loading, error } = useLearnerSessions(undefined, attempt);
 
   const subjectOptions = useMemo(() => {
@@ -327,6 +331,23 @@ export function SecureStudentHistory() {
     setSubjectFilter("all");
   }
 
+  async function confirmAbandonSession() {
+    const targetId = pendingAbandonSession?.id;
+    if (typeof targetId !== "string" || abandoning) return;
+    setAbandoning(true);
+    setAbandonError(null);
+    try {
+      await abandonLearningSession(targetId);
+      setPendingAbandonSession(null);
+    } catch (cause) {
+      setAbandonError(
+        cause instanceof Error ? cause.message : "The session could not be ended early. Try again.",
+      );
+    } finally {
+      setAbandoning(false);
+    }
+  }
+
   return (
     <StudentShell active="history">
       <div className="space-y-6">
@@ -338,6 +359,8 @@ export function SecureStudentHistory() {
             Completed records and preserved legacy history remain read-only. Active sessions can be resumed from this list.
           </p>
         </div>
+
+        {abandonError && <Alert tone="error">{abandonError}</Alert>}
 
         {error && (
           <Alert
@@ -469,31 +492,55 @@ export function SecureStudentHistory() {
                 </button>
               </div>
             ) : (
-              <SessionRows sessions={filteredSessions} />
+              <SessionRows
+                sessions={filteredSessions}
+                onAbandonSession={(session) => {
+                  setAbandonError(null);
+                  setPendingAbandonSession(session);
+                }}
+              />
             )
           ) : null}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingAbandonSession)}
+        onOpenChange={(open) => {
+          if (!open && !abandoning) setPendingAbandonSession(null);
+        }}
+        title="End this session early?"
+        description="Ending an active session frees this topic so you can start a different problem. Your saved conversation will stay in Learning History."
+        confirmLabel={abandoning ? "Ending session..." : "End session early"}
+        cancelLabel="Keep session"
+        onConfirm={() => void confirmAbandonSession()}
+      />
     </StudentShell>
   );
 }
 
 export function SecureStudentReview() {
   const { sessionId } = useParams();
+  if (!sessionId) return <Navigate to="/student/history" replace />;
+  return <StudentReviewContent key={sessionId} sessionId={sessionId} />;
+}
+
+function StudentReviewContent({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate();
   const [session, setSession] = useState<Record<string, any> | null>(null);
   const [responses, setResponses] = useState<Record<string, any>[]>([]);
   const [conversation, setConversation] = useState<HistoryMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(db));
   const [creatingFollowUp, setCreatingFollowUp] = useState(false);
 
   useEffect(() => {
-    if (!db || !sessionId) return;
+    if (!db) return;
+    const database = db;
     let active = true;
     Promise.all([
-      getDoc(doc(db, "sessions", sessionId)),
-      getDocs(query(collection(db, "sessions", sessionId, "responses"), orderBy("createdAt", "asc"))),
+      getDoc(doc(database, "sessions", sessionId)),
+      getDocs(query(collection(database, "sessions", sessionId, "responses"), orderBy("createdAt", "asc"))),
     ])
       .then(async ([sessionSnapshot, responseSnapshot]) => {
         if (!active) return;
@@ -501,7 +548,7 @@ export function SecureStudentReview() {
         setResponses(responseSnapshot.docs.map((item) => historyResponse.parse({ ...item.data(), id: item.id })));
         if (sessionSnapshot.exists() && sessionSnapshot.data()?.workflowVersion === 6) {
           const messages = await getDocs(
-            query(collection(db!, "sessions", sessionId, "messages"), orderBy("createdAt", "asc")),
+            query(collection(database, "sessions", sessionId, "messages"), orderBy("createdAt", "asc")),
           );
           if (active) {
             setConversation(messages.docs.map((item) => historyMessage.parse({ ...item.data(), id: item.id })));
@@ -509,7 +556,7 @@ export function SecureStudentReview() {
         }
       })
       .catch((cause) =>
-        setError(cause instanceof Error ? cause.message : "The learning record could not be loaded."),
+        active && setError(cause instanceof Error ? cause.message : "The learning record could not be loaded."),
       )
       .finally(() => active && setLoading(false));
     return () => {
@@ -531,7 +578,6 @@ export function SecureStudentReview() {
     }
   }
 
-  if (!sessionId) return <Navigate to="/student/history" replace />;
   if (loading) {
     return (
       <StudentShell active="history">
@@ -543,7 +589,7 @@ export function SecureStudentReview() {
     return (
       <StudentShell active="history">
         <div className="space-y-4">
-          <Alert tone="error">{error ?? "The learning record was not found."}</Alert>
+          <Alert tone="error">{error ?? (db ? "The learning record was not found." : "Learning storage is unavailable.")}</Alert>
           <Link
             to="/student/history"
             className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
@@ -666,37 +712,52 @@ export function SecureStudentReview() {
           </section>
         )}
 
-        {responses.length > 0 && (
-          <div className="space-y-3">
-            {responses.map((item) => (
-              <div
-                key={item.id}
-                className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/80"
-              >
-                <p className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-                  {item.phase ? displayPhaseLabel(String(item.phase)) : "Reasoning checkpoint"}
-                </p>
-                <div className="mt-2 text-sm text-slate-800 dark:text-slate-200">
-                  {item.response?.plainText && (
-                    <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                      <FormattedMathText text={String(item.response.plainText)} />
-                    </span>
-                  )}
-                  {item.response?.latex && (
-                    <span className={item.response?.plainText ? "ml-1.5 inline" : undefined}>
-                      <MathText latex={String(item.response.latex)} />
-                    </span>
+        {responses.length > 0 && (() => {
+          const responseCards = (
+            <div className="space-y-3">
+              {responses.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/80"
+                >
+                  <p className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+                    {item.phase ? displayPhaseLabel(String(item.phase)) : "Reasoning checkpoint"}
+                  </p>
+                  <div className="mt-2 text-sm text-slate-800 dark:text-slate-200">
+                    {item.response?.plainText && (
+                      <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        <FormattedMathText text={String(item.response.plainText)} />
+                      </span>
+                    )}
+                    {item.response?.latex && (
+                      <span className={item.response?.plainText ? "ml-1.5 inline" : undefined}>
+                        <MathText latex={String(item.response.latex)} />
+                      </span>
+                    )}
+                  </div>
+                  {item.evaluation?.evidenceSummary && (
+                    <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+                      <FormattedMathText text={String(item.evaluation.evidenceSummary)} />
+                    </p>
                   )}
                 </div>
-                {item.evaluation?.evidenceSummary && (
-                  <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-                    <FormattedMathText text={String(item.evaluation.evidenceSummary)} />
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          );
+          return conversation.length > 0 ? (
+            <details className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900/80">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-slate-950 dark:text-white">
+                <span>Assessed reasoning checkpoints ({responses.length})</span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Show details
+                </span>
+              </summary>
+              <div className="mt-4">{responseCards}</div>
+            </details>
+          ) : (
+            responseCards
+          );
+        })()}
 
         {session.releasedSolution && <SolutionDetails solution={session.releasedSolution} />}
 
@@ -727,7 +788,13 @@ export function SecureStudentProfile() { return <StudentShell active="profile"><
 export function SecureStudentSettings() { return <StudentShell active="settings"><SettingsContent /></StudentShell>; }
 export function SecureStudentNotifications() { return <StudentShell active="notifications"><NotificationContent /></StudentShell>; }
 
-function SessionRows({ sessions }: { sessions: Record<string, any>[] }) {
+function SessionRows({
+  sessions,
+  onAbandonSession,
+}: {
+  sessions: Record<string, any>[];
+  onAbandonSession?: (session: Record<string, any>) => void;
+}) {
   return (
     <div className="divide-y divide-slate-200 dark:divide-slate-800">
       {sessions.length === 0 && (
@@ -750,16 +817,23 @@ function SessionRows({ sessions }: { sessions: Record<string, any>[] }) {
       {sessions.map((session) => {
         const score = session.scorecard?.total ?? session.ctScore;
         const formattedDate = formatSessionDate(session);
-        return (
+        const canAbandon =
+          Boolean(onAbandonSession) &&
+          isResumableLearningSession({
+            id: String(session.id),
+            schemaVersion: session.schemaVersion,
+            workflowVersion: session.workflowVersion,
+            status: session.status,
+          });
+        const linkEl = (
           <Link
-            key={session.id}
             to={learnerSessionDestination({
               id: String(session.id),
               schemaVersion: session.schemaVersion,
               workflowVersion: session.workflowVersion,
               status: session.status,
             })}
-            className="grid min-h-11 gap-2 px-5 py-4 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 dark:hover:bg-slate-800/60 md:grid-cols-[1fr_1.5fr_auto_auto] md:items-center"
+            className="grid min-h-11 flex-1 gap-2 px-5 py-4 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 dark:hover:bg-slate-800/60 md:grid-cols-[1fr_1.5fr_auto_auto] md:items-center"
           >
             <div className="min-w-0">
               <span className="block truncate font-semibold text-slate-900 dark:text-slate-100">
@@ -783,6 +857,27 @@ function SessionRows({ sessions }: { sessions: Record<string, any>[] }) {
               {displaySessionStatus(session.status)}
             </span>
           </Link>
+        );
+        if (!canAbandon) {
+          return (
+            <div key={session.id} className="flex items-stretch">
+              {linkEl}
+            </div>
+          );
+        }
+        return (
+          <div key={session.id} className="flex flex-col sm:flex-row sm:items-center">
+            {linkEl}
+            <div className="px-5 pb-3 sm:py-3 sm:pl-0">
+              <button
+                type="button"
+                onClick={() => onAbandonSession?.(session)}
+                className="inline-flex min-h-11 items-center rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300 dark:hover:bg-rose-950/50"
+              >
+                End early
+              </button>
+            </div>
+          </div>
         );
       })}
     </div>

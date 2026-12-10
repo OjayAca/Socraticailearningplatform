@@ -238,4 +238,30 @@ describe("interactive visual cards inside TutorMessageBubble", () => {
     expect(Number(leafWant?.getAttribute("x"))).toBeLessThan(compViewBox[2] - 80);
     compRender.unmount();
   });
+
+  it("renders undelimited mathematical formulas in part badges via KaTeX", () => {
+    const visualWithUndelimitedFormula: TutorVisual = {
+      ...distributionVisual,
+      parts: [
+        {
+          id: "b0",
+          label: "Total outcomes",
+          explanation: "Multiply the 6 outcomes on each die.",
+          formula: "6 \\times 6 = 36",
+        },
+        {
+          id: "b1",
+          label: "Complement",
+          explanation: "Subtract from 1.",
+          formula: "$1 - \\frac{25}{36}$",
+        },
+      ],
+    };
+    const { container } = render(
+      <TutorMessageBubble role="assistant" text="Sample space" visual={visualWithUndelimitedFormula} />,
+    );
+    expect(container.querySelector(".katex-html")?.textContent).toContain("6×6=36");
+    expect(container.querySelector(".katex-html")?.textContent).not.toContain("\\times");
+    expect(container.querySelector(".katex")).not.toBeNull();
+  });
 });

@@ -7,6 +7,7 @@ import { questionBankDocuments } from "../../scripts/question-bank-documents";
 import { LearningService } from "../../server/services/LearningService";
 import { stageHint, verifiedConceptTurn } from "../../server/tutor-dialogue";
 import { AI_WORKFLOW_VERSION, allowedSupport, checkMath, educationalContext, initialGates, numericValue, recommendation, GeminiTutor, type Turn, type Score, type Tutor } from "../../server/gemini";
+import { unescapeLiteralNewlines } from "../../src/lib/learning/student-message-format";
 import { ServiceError, type Env } from "../../server/platform";
 import { REASONING_PHASES } from "@mindguide/contracts";
 
@@ -395,7 +396,7 @@ describe("AI session authority and recovery",()=>{
     db.put("problems/problem",{...(await db.get("problems/problem")).data,difficulty:"Intermediate"});
     db.records.delete(`sessions/${session.id}`);
     db.records.delete("learning_progress/alice/assignment_state/quantitative-methods-descriptive-statistics");
-    await expect(start()).rejects.toThrow("available at Basic. Choose another difficulty or topic");
+    await expect(start()).rejects.toThrow("available at your current Basic level for this topic. Choose another topic or enter your own problem.");
   });
 
   it("does not assign stale or unapproved content",async()=>{
@@ -1883,5 +1884,31 @@ describe('remediation regressions across the six core features', () => {
     expect(done.session.currentPhase).toBe('controlled_solution_release');
     expect(done.session.stageProgress.interpretation.status).toBe('completed');
     expect(done.diagnosis?.category).toBe('none');
+  });
+
+  it('accepts LaTeX-only evidence fallback, handles whitespace/mixed checkMath, and unescapes literal newlines without breaking LaTeX commands', async () => {
+    expect(checkMath({ plainText: '8', latex: '   ' }, { kind: 'number', value: 8 })).toBe('correct');
+    expect(checkMath({ plainText: '8', latex: '4 + 8 + 12 = 24' }, { kind: 'number', value: 8 })).toBe('correct');
+    expect(
+      unescapeLiteralNewlines('Step 1: $x \\neq 0$ and $\\neg p$. \\n\\nUsing the rule with $\\nu$ and $\\notin A$.'),
+    ).toBe('Step 1: $x \\neq 0$ and $\\neg p$. \n\nUsing the rule with $\\nu$ and $\\notin A$.');
+
+    const { session } = await start();
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      evidence: [],
+      message: 'Good symbolic setup! Next, which method fits?',
+      question: 'Which method fits?',
+    }));
+    const latexOnlyResult = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: 'problem_understanding',
+      response: { plainText: '', latex: '\\bar{x} = ?' },
+      requestId: crypto.randomUUID(),
+    });
+    expect(latexOnlyResult.evaluation.status).toBe('accepted');
+    expect(latexOnlyResult.session.currentPhase).toBe('method_selection');
   });
 });

@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import type { TutorMessage, TutorVisual } from "@mindguide/contracts";
+import { unescapeLiteralNewlines } from "@/lib/learning/student-message-format";
 import { MathText } from "./MathText";
 import { InteractiveVisualCard } from "./visuals/InteractiveVisualCard";
 
@@ -30,7 +31,7 @@ function renderMathSegment(segment: MathSegment, key: string): ReactNode {
   if (segment.display) {
     return (
       <span key={key} className="block overflow-x-auto py-2">
-        <MathText latex={segment.latex} />
+        <MathText latex={segment.latex} displayMode />
       </span>
     );
   }
@@ -133,7 +134,7 @@ function renderInlineFormatted(
 
 function renderAssistantMarkdown(text: string): ReactNode {
   const segments: MathSegment[] = [];
-  const sanitized = text.replaceAll(MATH_TOKEN_SUFFIX, "");
+  const sanitized = unescapeLiteralNewlines(text).replaceAll(MATH_TOKEN_SUFFIX, "");
   const tokenized = sanitized
     .split(MATH_PARTS)
     .map((part, index) => {
@@ -271,7 +272,7 @@ export function TutorMessageBubble({
               if (index % 2 === 0) return <span key={index}>{part}</span>;
               const display = part.startsWith("$$") || part.startsWith("\\[");
               const latex = display || part.startsWith("\\(") ? part.slice(2, -2) : part.startsWith("$") ? part.slice(1, -1) : part;
-              return <span key={index} className={display ? "block overflow-x-auto py-2" : undefined}><MathText latex={latex} /></span>;
+              return <span key={index} className={display ? "block overflow-x-auto py-2" : undefined}><MathText latex={latex} displayMode={display} /></span>;
             })
           : (
             <>

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   onSnapshot: vi.fn(),
   unsubscribe: vi.fn(),
   createFollowUpSession: vi.fn(),
+  abandonLearningSession: vi.fn(),
 }));
 
 vi.mock("firebase/firestore", () => ({
@@ -29,6 +30,7 @@ vi.mock("@/lib/firebase", () => ({ db: {} }));
 
 vi.mock("@/lib/secure-api", () => ({
   createFollowUpSession: mocks.createFollowUpSession,
+  abandonLearningSession: mocks.abandonLearningSession,
 }));
 
 vi.mock("@/stores/auth-store", () => ({
@@ -64,6 +66,7 @@ describe("student history and review supporting flows", () => {
     mocks.getDoc.mockReset();
     mocks.getDocs.mockReset();
     mocks.createFollowUpSession.mockReset();
+    mocks.abandonLearningSession.mockReset();
   });
 
   afterEach(() => { cleanup(); clearViews(); });
@@ -422,5 +425,78 @@ describe("student history and review supporting flows", () => {
     expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(9);
     expect(container.textContent).not.toContain("\\(");
     expect(container.textContent).not.toContain("\\)");
+  });
+
+  it("lets students end an active v6 session early from Learning History with confirmation", async () => {
+    mocks.onSnapshot.mockImplementation((_query, next) => {
+      next(docs([
+        {
+          id: "active-v6",
+          schemaVersion: 5,
+          workflowVersion: 6,
+          status: "in_progress",
+          subject: "Discrete Mathematics",
+          topic: "Set Theory",
+        },
+      ]));
+      return mocks.unsubscribe;
+    });
+    mocks.abandonLearningSession.mockResolvedValue({ session: { id: "active-v6", status: "abandoned" } });
+
+    render(
+      <MemoryRouter>
+        <SecureStudentHistory />
+      </MemoryRouter>,
+    );
+
+    const endButton = await screen.findByRole("button", { name: "End early" });
+    fireEvent.click(endButton);
+    expect(await screen.findByRole("alertdialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "End session early" }));
+    await waitFor(() => expect(mocks.abandonLearningSession).toHaveBeenCalledWith("active-v6"));
+  });
+
+  it("collapses assessed reasoning checkpoints under details when v6 conversation bubbles are present", async () => {
+    mocks.getDoc.mockResolvedValue({
+      id: "v6-conv-resp",
+      exists: () => true,
+      data: () => ({
+        workflowVersion: 6,
+        subject: "Quantitative Methods",
+        topic: "Introduction to Probability",
+        status: "submitted",
+        originalQuestion: "Given 2 dice, find P(at least one 6).",
+      }),
+    });
+    mocks.getDocs
+      .mockResolvedValueOnce(
+        docs([
+          {
+            id: "resp-1",
+            phase: "problem_understanding",
+            response: { plainText: "Sample space is 36." },
+            evaluation: { evidenceSummary: "Identified 36 total outcomes." },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        docs([
+          { id: "msg-1", role: "assistant", text: "What are the total outcomes?" },
+          { id: "msg-2", role: "student", text: "Sample space is 36." },
+        ]),
+      );
+
+    const { container } = render(
+      <MemoryRouter initialEntries={["/student/review/v6-conv-resp"]}>
+        <Routes>
+          <Route path="/student/review/:sessionId" element={<SecureStudentReview />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Assessed reasoning checkpoints (1)")).toBeVisible();
+    const details = container.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
   });
 });

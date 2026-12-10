@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { FormattedMathText } from "@/app/components/MathText";
 import { TutorMessageBubble } from "@/app/components/TutorMessageBubble";
+import { formatStudentMessageText } from "@/lib/learning/student-message-format";
 
 afterEach(cleanup);
 
@@ -85,5 +86,25 @@ describe("tutor message content", () => {
     expect(strong?.querySelector(".katex")).not.toBeNull();
     expect(strong).toHaveTextContent("which is the probability of rolling no 6s at all");
     expect(container.textContent).not.toContain("**");
+  });
+
+  it("renders displayMode equations, unescapes stray literal newlines, and renders formatted student equations", () => {
+    const { container } = render(
+      <>
+        <TutorMessageBubble
+          role="assistant"
+          text={"Check $x \\neq 0$. \\n\\nUsing the complement rule: $$\\frac{11}{36}$$"}
+        />
+        <TutorMessageBubble
+          role="student"
+          text={formatStudentMessageText("Here is my setup:", "A^c = U \\setminus A")}
+        />
+      </>,
+    );
+    expect(container.querySelector(".katex-display")).not.toBeNull();
+    expect(container.textContent).not.toContain("\\n\\n");
+    expect(screen.getByRole("article", { name: "AI tutor" }).querySelectorAll(".katex").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("article", { name: "You" }).querySelector(".katex")).not.toBeNull();
+    expect(screen.getByRole("article", { name: "You" }).querySelector(".katex-html")?.textContent).not.toContain("\\setminus");
   });
 });

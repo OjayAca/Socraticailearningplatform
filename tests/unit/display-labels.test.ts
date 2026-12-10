@@ -4,6 +4,7 @@ import {
   STANDARD_SOLVER_STAGES,
   computeDisplayProgressPercent,
   computeDisplayStageProgress,
+  displayAdaptiveReason,
   displayCohortStateLabel,
   displayContentCollectionLabel,
   displayPhaseLabel,
@@ -220,6 +221,14 @@ describe("frontend four-stage Socratic mapper", () => {
     expect(displayCohortStateLabel("drain")).toBe("Finish Ongoing Only");
     expect(displayCohortStateLabel("write-freeze")).toBe(
       "Maintenance Mode (Read-Only)",
+    );
+
+    expect(
+      displayAdaptiveReason(
+        "maintain_insufficient_evidence: 1/3 required distinct completed Basic sessions; Recorded focus areas: conceptual_error, wrong_formula.",
+      ),
+    ).toBe(
+      "More practice needed before advancing: 1/3 required distinct completed Basic sessions; Recorded focus areas: Conceptual Error, Formula Selection Error.",
     );
   });
 });

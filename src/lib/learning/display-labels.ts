@@ -1,4 +1,5 @@
 import {
+  DIAGNOSIS_CATEGORY_LABELS,
   REASONING_PHASES,
   type ReasoningPhase,
   type SolverStage,
@@ -357,6 +358,31 @@ export function displaySessionStatus(
  */
 export function displayContentCollectionLabel(collection: string): string {
   return CONTENT_COLLECTION_LABELS[collection] ?? humanizeToken(collection);
+}
+
+const ADAPTIVE_DECISION_PREFIXES: Readonly<Record<string, string>> = {
+  maintain_insufficient_evidence: "More practice needed before advancing",
+  maintain_mixed_evidence: "Keep practicing at this level",
+  advance: "Ready to advance",
+  remediation: "Step back for reinforcement",
+};
+
+/**
+ * Formats an adaptive difficulty recommendation reason for learner display, converting
+ * legacy internal decision tokens and misconception keys into plain-language labels.
+ *
+ * @param reason - Raw or formatted recommendation explanation string.
+ * @returns Learner-friendly explanation without internal snake_case identifiers.
+ */
+export function displayAdaptiveReason(reason: string): string {
+  let formatted = reason.replace(
+    /^(maintain_insufficient_evidence|maintain_mixed_evidence|advance|remediation):/,
+    (_, token: string) => `${ADAPTIVE_DECISION_PREFIXES[token] ?? token}:`,
+  );
+  for (const [key, label] of Object.entries(DIAGNOSIS_CATEGORY_LABELS)) {
+    formatted = formatted.replaceAll(key, label);
+  }
+  return formatted;
 }
 
 /**

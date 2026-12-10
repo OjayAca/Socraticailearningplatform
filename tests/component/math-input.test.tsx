@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MathInput } from "@/app/components/MathInput";
+import { ProblemStatementText } from "@/app/components/MathText";
 
 vi.mock("mathlive", () => ({}));
 afterEach(() => {
@@ -49,5 +50,32 @@ describe("equation-only input", () => {
     vi.stubGlobal("MathfieldElement", mathfieldCtor);
     render(<MathInput notationOnly value={{ plainText: "", latex: "" }} onChange={vi.fn()} />);
     expect(mathfieldCtor.soundsDirectory).toBeNull();
+  });
+
+  it("allows collapsing the notation panel even when notation is entered and displays the Added badge", () => {
+    render(
+      <MathInput
+        value={{ plainText: "Solve for x", latex: "x^2 + 1 = 0" }}
+        onChange={vi.fn()}
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: /Mathematical notation \(optional\)/i });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Added")).toBeVisible();
+  });
+
+  it("renders problemLatex via KaTeX in ProblemStatementText even without a [math] placeholder", () => {
+    const { container } = render(
+      <ProblemStatementText
+        question="Solve for x \frac{x+1}{2} = 5"
+        problemText="Solve for x"
+        problemLatex="\\frac{x+1}{2} = 5"
+      />,
+    );
+    expect(container.querySelector(".katex")).not.toBeNull();
+    expect(container.querySelector(".katex-html")?.textContent).not.toContain("\\frac");
+    expect(container.textContent).toContain("Solve for x");
   });
 });

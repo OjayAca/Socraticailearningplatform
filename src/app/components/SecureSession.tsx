@@ -1,4 +1,5 @@
 import { studentMessage, studentSession } from "@/lib/learning/student-response";
+import { formatStudentMessageText } from "@/lib/learning/student-message-format";
 import {
   computeDisplayProgressPercent,
   computeDisplayStageProgress,
@@ -47,6 +48,7 @@ import {
 import { db } from "@/lib/firebase";
 import { isCurrentLearningSession } from "@/lib/session-compatibility";
 import {
+  abandonLearningSession,
   checkLearningSessionActivity,
   evaluatePhaseResponse,
   finalizeScorecard,
@@ -72,6 +74,7 @@ type BusyAction =
   | "opening"
   | "solution"
   | "finish"
+  | "abandon"
   | null;
 
 type DraftSaveState = "idle" | "saving" | "saved_tab" | "error";
@@ -99,10 +102,16 @@ function LeaveSessionConfirmDialog({
   );
 }
 
-function SessionRouteBlocker({ shouldBlock }: { shouldBlock: boolean }) {
+function SessionRouteBlocker({
+  shouldBlock,
+  bypassRef,
+}: {
+  shouldBlock: boolean;
+  bypassRef: React.RefObject<boolean>;
+}) {
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      shouldBlock && currentLocation.pathname !== nextLocation.pathname,
+      shouldBlock && !bypassRef.current && currentLocation.pathname !== nextLocation.pathname,
   );
   return (
     <LeaveSessionConfirmDialog
@@ -163,6 +172,8 @@ export function SecureSession() {
   const hasToggledEquationRef = useRef(false);
   const [showEquation, setShowEquation] = useState(mathKeyboardDefaultOpen);
   const [pendingExitPath, setPendingExitPath] = useState<string | null>(null);
+  const [confirmEndEarlyOpen, setConfirmEndEarlyOpen] = useState(false);
+  const bypassRouteBlockerRef = useRef(false);
   const [messages, setMessages] = useState<TutorMessage[]>([]);
 
   useEffect(() => {
@@ -219,6 +230,8 @@ export function SecureSession() {
     setLoading(true);
     setBusyAction("load");
     setError(null);
+    setAccountSaveState("idle");
+    setFailedPayload(null);
     try {
       await checkLearningSessionActivity(sessionId);
       const snapshot = await getDoc(doc(db, "sessions", sessionId));
@@ -375,7 +388,8 @@ export function SecureSession() {
       lastSend.current = { key, requestId: crypto.randomUUID() };
     }
     const requestId = lastSend.current.requestId;
-    setPendingText([payload.plainText, payload.latex].filter(Boolean).join("\n"));
+    const formattedText = formatStudentMessageText(payload.plainText, payload.latex);
+    setPendingText(formattedText);
     const submittedResponse = payload;
     let acknowledged = false;
     setResponse(EMPTY_RESPONSE);
@@ -407,7 +421,7 @@ export function SecureSession() {
         id: `${requestId}_student`,
         role: "student",
         phase: session.currentPhase,
-        text: [payload.plainText, payload.latex].filter(Boolean).join("\n"),
+        text: formattedText,
         createdAt: Date.now(),
       };
       setMessages((current) => [
@@ -501,23 +515,32 @@ export function SecureSession() {
     setLoading(true);
     setError(null);
     try {
-      const key = `mindguide.reveal.${firebaseUser!.uid}.${session.id}`;
-      const stored = sessionStorage.getItem(key);
-      const previous = stored ? JSON.parse(stored) : null;
-      const requestId =
-        previous?.revision === session.revision
-          ? previous.requestId
-          : crypto.randomUUID();
-      sessionStorage.setItem(
-        key,
-        JSON.stringify({ revision: session.revision, requestId }),
-      );
+      const key = `mindguide.reveal.${firebaseUser?.uid ?? "anon"}.${session.id}`;
+      let requestId = crypto.randomUUID();
+      try {
+        const stored = sessionStorage.getItem(key);
+        const previous = stored ? JSON.parse(stored) : null;
+        if (previous?.revision === session.revision && typeof previous.requestId === "string") {
+          requestId = previous.requestId;
+        } else {
+          sessionStorage.setItem(
+            key,
+            JSON.stringify({ revision: session.revision, requestId }),
+          );
+        }
+      } catch {
+        // Ignore storage errors in restricted browsing modes.
+      }
       const scored = await finalizeScorecard(
         session.id,
         session.revision,
         requestId,
       );
-      sessionStorage.removeItem(key);
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        // Ignore storage cleanup errors in restricted browsing modes.
+      }
       setSession(scored.session);
     } catch (cause) {
       setError(
@@ -551,6 +574,31 @@ export function SecureSession() {
     } finally {
       busy.current = false;
       setPendingText(null);
+      setLoading(false);
+      setBusyAction(null);
+    }
+  }
+
+  async function abandonActiveSession() {
+    if (!session || busy.current || loading) return;
+    busy.current = true;
+    setBusyAction("abandon");
+    setLoading(true);
+    setError(null);
+    try {
+      await abandonLearningSession(session.id);
+      setConfirmEndEarlyOpen(false);
+      bypassRouteBlockerRef.current = true;
+      navigate("/student/history");
+    } catch (cause) {
+      setConfirmEndEarlyOpen(false);
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "The session could not be ended right now. Try again.",
+      );
+    } finally {
+      busy.current = false;
       setLoading(false);
       setBusyAction(null);
     }
@@ -605,7 +653,7 @@ export function SecureSession() {
   }
 
   if (
-    ["submitted", "reviewed", "returned", "abandoned", "expired"].includes(
+    ["completed", "submitted", "reviewed", "returned", "abandoned", "expired"].includes(
       session.status,
     )
   ) {
@@ -661,7 +709,10 @@ export function SecureSession() {
   return (
     <SessionViewport onCompactChange={handleCompactChange}>
       {isDataRouter ? (
-        <SessionRouteBlocker shouldBlock={shouldConfirmBeforeLeaving} />
+        <SessionRouteBlocker
+          shouldBlock={shouldConfirmBeforeLeaving}
+          bypassRef={bypassRouteBlockerRef}
+        />
       ) : (
         <LeaveSessionConfirmDialog
           open={shouldConfirmBeforeLeaving && pendingExitPath !== null}
@@ -675,6 +726,15 @@ export function SecureSession() {
           }}
         />
       )}
+      <ConfirmDialog
+        open={confirmEndEarlyOpen}
+        onOpenChange={setConfirmEndEarlyOpen}
+        title="End this session early?"
+        description="This marks your current session as ended early so you can start a different problem in this topic. Your saved conversation remains viewable in Learning History."
+        confirmLabel="End session early"
+        cancelLabel="Keep learning"
+        onConfirm={() => void abandonActiveSession()}
+      />
       <header className="shrink-0 border-b border-slate-100 bg-white px-4 py-3 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2 sm:gap-3">
           <span
@@ -752,6 +812,16 @@ export function SecureSession() {
               </span>
             )}
           </button>
+          {(session.status === "in_progress" || session.status === "ready_for_submission") && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => setConfirmEndEarlyOpen(true)}
+              className="inline-flex min-h-11 shrink-0 items-center rounded-lg px-2.5 py-1 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
+            >
+              End early
+            </button>
+          )}
         </div>
         {isProblemOpen && (
           <div

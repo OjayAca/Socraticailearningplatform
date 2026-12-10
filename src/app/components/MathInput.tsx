@@ -85,18 +85,20 @@ export function MathInput({
   const explanationId = useId();
   const notationPanelId = useId();
   const syntaxErrorId = useId();
+  const hasNotationValue = Boolean(value.latex?.trim());
+  const hasMathPlaceholder = value.plainText.includes("[math]");
   const hasUserToggledRef = useRef(false);
-  const [isNotationOpen, setIsNotationOpen] = useState(defaultOpen);
+  const [isNotationOpen, setIsNotationOpen] = useState(
+    defaultOpen || hasNotationValue || hasMathPlaceholder,
+  );
 
   useEffect(() => {
     if (!hasUserToggledRef.current) {
-      setIsNotationOpen(defaultOpen);
+      setIsNotationOpen(defaultOpen || hasNotationValue || hasMathPlaceholder);
     }
-  }, [defaultOpen]);
+  }, [defaultOpen, hasNotationValue, hasMathPlaceholder]);
 
-  const hasNotationValue = Boolean(value.latex?.trim());
-  const hasMathPlaceholder = value.plainText.includes("[math]");
-  const isNotationExpanded = notationOnly || isNotationOpen || hasNotationValue || hasMathPlaceholder;
+  const isNotationExpanded = notationOnly || isNotationOpen;
 
   useEffect(() => {
     disableMathLiveSounds();

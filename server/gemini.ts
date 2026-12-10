@@ -24,6 +24,7 @@ import {
   summarizeVisualForContext,
   tutorVisualSchema,
 } from "../src/lib/learning/visual-spec";
+import { unescapeLiteralNewlines } from "../src/lib/learning/student-message-format";
 import { ensure, ServiceError, type Env } from "./platform";
 import {
   PROBLEM_INTAKE_SYSTEM_PROMPT,
@@ -563,6 +564,153 @@ function buildBudgetedScoringContext(context: TutorContext, maxContextChars: num
     },
   };
 }
+
+function compactStageEvidenceForTutor(stageEvidence: unknown) {
+  if (!stageEvidence || typeof stageEvidence !== "object" || Array.isArray(stageEvidence)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(stageEvidence as Record<string, unknown>).map(([phase, entry]) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return [phase, entry];
+      }
+      const gate = entry as Record<string, unknown>;
+      return [
+        phase,
+        {
+          ...(gate.status !== undefined ? { status: gate.status } : {}),
+          ...(gate.outcome !== undefined ? { outcome: gate.outcome } : {}),
+          ...(gate.missingCriterion !== undefined ? { missingCriterion: gate.missingCriterion } : {}),
+          ...(gate.attemptCount !== undefined ? { attemptCount: gate.attemptCount } : {}),
+          ...(gate.correctiveCycleCount !== undefined ? { correctiveCycleCount: gate.correctiveCycleCount } : {}),
+        },
+      ];
+    }),
+  );
+}
+
+function compactConversationForTutor(
+  messages: TutorContext["messages"],
+  limit: number,
+  maxTextChars: number,
+  includeVisualSummary: boolean,
+) {
+  return messages.slice(-limit).map(m => ({
+    id: m.id,
+    role: m.role,
+    phase: m.phase,
+    text: String(m.text).slice(0, maxTextChars),
+    ...(includeVisualSummary && m.visual ? { visualSummary: summarizeVisualForContext(m.visual) } : {}),
+  }));
+}
+
+/**
+ * Builds the non-scoring tutor context payload and progressively compacts reference metadata
+ * and older dialogue when a multi-turn tutoring session would otherwise exceed the 32,000-char budget.
+ *
+ * @param context - Full tutor context for opening, answer evaluation, or hint generation.
+ * @param maxContextChars - Remaining character budget inside the 32,000-char prompt envelope.
+ * @returns Context payload sized within `maxContextChars` whenever feasible.
+ */
+export function buildBudgetedTutorContext(context: TutorContext, maxContextChars: number) {
+  const base = educationalContext(context);
+  if (JSON.stringify(base).length <= maxContextChars) return base;
+
+  const { reference, messages } = context;
+  const isOpening = context.intent === "opening";
+  const keepPrompts = isOpening || context.intent === "help";
+
+  const { curriculumScope: _scope, ...withoutScope } = base;
+  const stage1 = {
+    ...withoutScope,
+    reference: {
+      expectedConcepts: reference.expectedConcepts,
+      requiredFormula: reference.requiredFormula,
+      requiredTheorem: reference.requiredTheorem,
+      conditions: reference.formulaTheoremConditions,
+      answerSpecification: reference.answerSpecification,
+      ...(isOpening
+        ? {}
+        : {
+            solutionSteps: Array.isArray(reference.solutionSteps)
+              ? reference.solutionSteps.slice(0, 8).map((step: unknown) => (typeof step === "string" ? step.slice(0, 300) : step))
+              : [],
+            finalAnswer: reference.finalAnswer,
+            interpretation: reference.interpretation,
+          }),
+      ...(keepPrompts ? { socraticPrompts: reference.socraticPrompts } : {}),
+      methodReference: reference.methodReference,
+      sourceGuidance: compactSourceGuidance(reference.sourceGuidance, 1),
+    },
+    conversation: compactConversationForTutor(messages, 8, 1200, true),
+  };
+  if (JSON.stringify(stage1).length <= maxContextChars) return stage1;
+
+  const stage2 = {
+    ...stage1,
+    reference: {
+      expectedConcepts: reference.expectedConcepts,
+      requiredFormula: reference.requiredFormula,
+      requiredTheorem: reference.requiredTheorem,
+      conditions: reference.formulaTheoremConditions,
+      answerSpecification: reference.answerSpecification,
+      ...(isOpening
+        ? {}
+        : {
+            solutionSteps: Array.isArray(reference.solutionSteps)
+              ? reference.solutionSteps.slice(0, 6).map((step: unknown) => (typeof step === "string" ? step.slice(0, 240) : step))
+              : [],
+            finalAnswer: reference.finalAnswer,
+            interpretation: reference.interpretation,
+          }),
+      sourceGuidance: compactSourceGuidance(reference.sourceGuidance, 2),
+    },
+    stageEvidence: compactStageEvidenceForTutor(base.stageEvidence),
+    conversation: compactConversationForTutor(messages, 6, 700, true),
+  };
+  if (JSON.stringify(stage2).length <= maxContextChars) return stage2;
+
+  const { stageEvidence: _stageEvidence, ...withoutStageEvidence } = stage2;
+  const stage3 = {
+    ...withoutStageEvidence,
+    reference: {
+      expectedConcepts: reference.expectedConcepts,
+      requiredFormula: reference.requiredFormula,
+      requiredTheorem: reference.requiredTheorem,
+      conditions: reference.formulaTheoremConditions,
+      answerSpecification: reference.answerSpecification,
+      ...(isOpening
+        ? {}
+        : {
+            solutionSteps: Array.isArray(reference.solutionSteps)
+              ? reference.solutionSteps.slice(0, 4).map((step: unknown) => (typeof step === "string" ? step.slice(0, 180) : step))
+              : [],
+            finalAnswer: reference.finalAnswer,
+            interpretation: reference.interpretation,
+          }),
+    },
+    conversation: compactConversationForTutor(messages, 4, 400, false),
+  };
+  if (JSON.stringify(stage3).length <= maxContextChars) return stage3;
+
+  return {
+    ...stage3,
+    reference: {
+      expectedConcepts: reference.expectedConcepts,
+      requiredFormula: reference.requiredFormula,
+      requiredTheorem: reference.requiredTheorem,
+      conditions: reference.formulaTheoremConditions,
+      answerSpecification: reference.answerSpecification,
+      ...(isOpening
+        ? {}
+        : {
+            finalAnswer: reference.finalAnswer,
+            interpretation: reference.interpretation,
+          }),
+    },
+    conversation: compactConversationForTutor(messages, 2, 240, false),
+  };
+}
 type JsonSchemaNode = Record<string, unknown>;
 
 function buildScoreJsonSchema(requiredEvidenceOptions?: Record<string, string[]>) {
@@ -609,7 +757,7 @@ function stripJsonCodeFences(rawText: string): string {
  */
 function clampOptionalString(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
+  const trimmed = unescapeLiteralNewlines(value).trim();
   if (!trimmed) return undefined;
   return trimmed.slice(0, maxLen);
 }
@@ -738,10 +886,11 @@ export class GeminiTutor implements Tutor {
       ? `${baseInstruction}\nCRITICAL: Do NOT reveal, confirm, or imply the final numeric/symbolic answer or worked solution steps for this specific problem.`
       : baseInstruction;
     const fixedOverheadChars = instruction.length + schemaString.length + 4096;
+    const maxContextChars = Math.max(0, 32000 - fixedOverheadChars);
     const contextText = JSON.stringify(
       context.intent === "score"
-        ? buildBudgetedScoringContext(context, Math.max(0, 32000 - fixedOverheadChars))
-        : educationalContext(context),
+        ? buildBudgetedScoringContext(context, maxContextChars)
+        : buildBudgetedTutorContext(context, maxContextChars),
     );
     // Character-length heuristic avoids allocating a TextEncoder buffer. Content is predominantly ASCII.
     ensure(fixedOverheadChars + contextText.length <= 32000, "This conversation is too long for the free tutor context. Contact your administrator; your work is preserved.", 422);
@@ -995,9 +1144,8 @@ function normalizeMathForCheck(raw: string): string {
   return normalized.trim();
 }
 
-export function checkMath(response: MathResponse, spec: any): "correct" | "incorrect" | "unsupported" {
-  if (!spec) return "unsupported";
-  let answer = normalizeMathForCheck(response.latex || response.plainText);
+function checkMathSingle(rawAnswer: string, spec: any): "correct" | "incorrect" | "unsupported" {
+  let answer = normalizeMathForCheck(rawAnswer);
   if (spec.kind === "number") {
     answer = answer.replace(/^(?:[a-zA-Z]\w*(?:\([^)]+\))?|mean|median|mode|range|variance|answer|result)\s*=\s*/i, "");
     if (spec.unit) { if (!answer.endsWith(spec.unit)) return "unsupported"; answer = answer.slice(0, -spec.unit.length); }
@@ -1027,6 +1175,23 @@ export function checkMath(response: MathResponse, spec: any): "correct" | "incor
     return checks.includes("incorrect") ? "incorrect" : checks.includes("unsupported") ? "unsupported" : "correct";
   }
   return "unsupported";
+}
+
+export function checkMath(response: MathResponse, spec: any): "correct" | "incorrect" | "unsupported" {
+  if (!spec) return "unsupported";
+  const trimmedLatex = response.latex?.trim() ?? "";
+  const trimmedPlain = response.plainText?.trim() ?? "";
+  if (!trimmedLatex) {
+    return checkMathSingle(trimmedPlain, spec);
+  }
+  const latexResult = checkMathSingle(trimmedLatex, spec);
+  if (latexResult === "correct") return "correct";
+  if (trimmedPlain) {
+    const plainResult = checkMathSingle(trimmedPlain, spec);
+    if (plainResult === "correct") return "correct";
+    if (latexResult === "unsupported") return plainResult;
+  }
+  return latexResult;
 }
 export function recommendation(
   current: Difficulty,
