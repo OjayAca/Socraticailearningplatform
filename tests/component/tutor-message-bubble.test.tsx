@@ -72,4 +72,18 @@ describe("tutor message content", () => {
     expect(container).toHaveTextContent("<img src=x onerror=alert(1)>");
     expect(container.querySelector("strong")).toHaveTextContent("Note:");
   });
+
+  it("renders bold Markdown spans containing inline KaTeX math without leaving literal asterisks", () => {
+    const { container } = render(
+      <TutorMessageBubble
+        role="assistant"
+        text={"Multiplying gives **$\\\\frac{25}{36}$, which is the probability of rolling no 6s at all** on both dice."}
+      />,
+    );
+    const strong = container.querySelector("strong");
+    expect(strong).not.toBeNull();
+    expect(strong?.querySelector(".katex")).not.toBeNull();
+    expect(strong).toHaveTextContent("which is the probability of rolling no 6s at all");
+    expect(container.textContent).not.toContain("**");
+  });
 });

@@ -47,7 +47,7 @@ import {
 } from "./admin-utils";
 
 type CohortTabId = "cohort" | "participants";
-type CohortAdmissionStatus = "admitted" | "revoked" | "not_admitted";
+type CohortAdmissionStatus = "default" | "admitted" | "revoked";
 type AdmissionFilter = "all" | CohortAdmissionStatus;
 type VerificationFilter = "all" | "verified" | "unverified";
 
@@ -151,7 +151,7 @@ function admissionBadgeClass(status: CohortAdmissionStatus): string {
     case "revoked":
       return "bg-rose-50 text-rose-700 ring-1 ring-rose-600/20 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30";
     default:
-      return "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700";
+      return "bg-sky-50 text-sky-700 ring-1 ring-sky-600/20 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/30";
   }
 }
 
@@ -162,14 +162,14 @@ function admissionLabel(status: CohortAdmissionStatus): string {
     case "revoked":
       return "Revoked";
     default:
-      return "Not admitted";
+      return "Active (default)";
   }
 }
 
 function normalizeAdmissionStatus(raw: unknown): CohortAdmissionStatus {
   if (raw === "admitted") return "admitted";
   if (raw === "revoked") return "revoked";
-  return "not_admitted";
+  return "default";
 }
 
 /**
@@ -368,7 +368,7 @@ function AdminCohortAccess() {
           emailVerificationRecorded,
           admissionStatus,
           rosterUpdatedAt: roster?.updatedAt ?? roster?.createdAt,
-          searchText: `${id} ${searchableUser(data)} ${admissionStatus} ${
+          searchText: `${id} ${searchableUser(data)} ${admissionLabel(admissionStatus)} ${admissionStatus} ${
             emailVerified ? "verified" : "unverified"
           }`.toLowerCase(),
         };
@@ -378,17 +378,17 @@ function AdminCohortAccess() {
 
   const participantStats = useMemo(() => {
     let verified = 0;
-    let admitted = 0;
+    let activeAccess = 0;
     let revoked = 0;
     for (const participant of participants) {
       if (participant.emailVerified) verified += 1;
-      if (participant.admissionStatus === "admitted") admitted += 1;
+      if (participant.admissionStatus !== "revoked") activeAccess += 1;
       if (participant.admissionStatus === "revoked") revoked += 1;
     }
     return {
       total: participants.length,
       verified,
-      admitted,
+      activeAccess,
       revoked,
     };
   }, [participants]);
@@ -499,9 +499,10 @@ function AdminCohortAccess() {
         });
         return next;
       });
+      const actionLabel = status === "admitted" ? "restored" : "revoked";
       const msg = label
-        ? `Class access for ${label} is now ${status}.`
-        : `Class access updated to ${status}.`;
+        ? `Class access for ${label} has been ${actionLabel}.`
+        : `Class access has been ${actionLabel}.`;
       setRosterActionMessage(msg);
       toast.success(msg);
     } catch (cause) {
@@ -796,8 +797,8 @@ function AdminCohortAccess() {
                 iconClassName="bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400"
               />
               <AdminStat
-                label="Admitted to cohort"
-                value={participantStats.admitted}
+                label="Active class access"
+                value={participantStats.activeAccess}
                 loading={participantsLoading}
                 Icon={CheckCircle2}
                 iconClassName="bg-sky-50 text-sky-600 dark:bg-sky-500/10 dark:text-sky-400"
@@ -875,10 +876,10 @@ function AdminCohortAccess() {
               <div className="flex flex-wrap items-center gap-2">
                 {(
                   [
-                    ["all", "All admission"],
+                    ["all", "All access"],
+                    ["default", "Active (default)"],
                     ["admitted", "Admitted"],
                     ["revoked", "Revoked"],
-                    ["not_admitted", "Not admitted"],
                   ] as const
                 ).map(([value, label]) => (
                   <AdminFilterPill
@@ -952,7 +953,7 @@ function AdminCohortAccess() {
                         <tr>
                           <th className="p-4">Learner Name</th>
                           <th className="p-4">Account Verification</th>
-                          <th className="p-4">Cohort Admission Status</th>
+                          <th className="p-4">Class Access Status</th>
                           <th className="p-4">Actions</th>
                         </tr>
                       </thead>
@@ -1033,10 +1034,10 @@ function AdminCohortAccess() {
                                   <Action
                                     disabled={
                                       busyRosterKey !== null ||
-                                      participant.admissionStatus === "admitted"
+                                      participant.admissionStatus !== "revoked"
                                     }
                                     busy={admitting}
-                                    ariaLabel={`Admit ${participant.displayName}`}
+                                    ariaLabel={`Restore access for ${participant.displayName}`}
                                     onClick={() =>
                                       void updateParticipantAdmission(
                                         participant.id,
@@ -1045,7 +1046,7 @@ function AdminCohortAccess() {
                                       )
                                     }
                                   >
-                                    Admit
+                                    Restore access
                                   </Action>
                                   <Action
                                     disabled={
@@ -1115,7 +1116,7 @@ function AdminCohortAccess() {
                     {busyRosterKey === `${manualUid.trim()}:admitted` && (
                       <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                     )}
-                    <span>Admit student</span>
+                    <span>Restore / admit student</span>
                   </button>
                   <button
                     type="button"

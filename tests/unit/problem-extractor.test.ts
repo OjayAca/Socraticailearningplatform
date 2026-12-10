@@ -226,6 +226,19 @@ describe("problem-extractor unit and route tests", () => {
     );
   });
 
+  it("allows media extraction by default without a pilot_roster entry and blocks revoked accounts", async () => {
+    db.put("pilot_roster/student-1", null);
+    const leaseId = await authorizeAndReserveExtraction(db, env, "student-1");
+    expect(leaseId).toBeTruthy();
+    db.put("ai_locks/student-1_extract", null);
+
+    db.put("pilot_roster/student-1", { status: "revoked" });
+    await expect(authorizeAndReserveExtraction(db, env, "student-1")).rejects.toMatchObject({
+      status: 403,
+      message: expect.stringMatching(/revoked/i),
+    });
+  });
+
   it("enforces extraction lock with TTL expiry takeover and per-user extraction rate limits", async () => {
     // Active unexpired lock rejects with 409
     db.put("ai_locks/student-1_extract", { leaseId: "active-lease", expiresAt: Date.now() + 60_000 });

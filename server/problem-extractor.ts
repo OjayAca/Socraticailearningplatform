@@ -181,7 +181,7 @@ export async function authorizeAndReserveExtraction(db: Store, env: Env, uid: st
     "Learning is temporarily paused by your administrator. Your saved work remains available.",
     503,
   );
-  ensure(roster.data?.status !== "revoked", "Your account is not currently admitted to AI practice.", 403);
+  ensure(roster.data?.status !== "revoked", "Your access to AI practice has been revoked by an administrator.", 403);
 
   const blockers: string[] = [];
   if (pilot.data?.state !== "open") blockers.push("new sessions are paused in the pilot settings");

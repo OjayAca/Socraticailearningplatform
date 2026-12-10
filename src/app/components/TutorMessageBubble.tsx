@@ -37,7 +37,7 @@ function renderMathSegment(segment: MathSegment, key: string): ReactNode {
   return <MathText key={key} latex={segment.latex} />;
 }
 
-function renderInlineFormatted(
+function renderMathTokens(
   raw: string,
   segments: readonly MathSegment[],
   keyPrefix: string,
@@ -55,54 +55,75 @@ function renderInlineFormatted(
       }
       return;
     }
+    nodes.push(
+      <Fragment key={`${keyPrefix}-txt-${partIdx}`}>
+        {part}
+      </Fragment>,
+    );
+  });
 
-    const codeParts = part.split(INLINE_CODE_SPLIT);
-    codeParts.forEach((codePart, codeIdx) => {
-      if (!codePart) return;
-      if (codePart.startsWith("`") && codePart.endsWith("`") && codePart.length >= 2) {
+  return nodes;
+}
+
+function renderInlineFormatted(
+  raw: string,
+  segments: readonly MathSegment[],
+  keyPrefix: string,
+): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const codeParts = raw.split(INLINE_CODE_SPLIT);
+
+  codeParts.forEach((codePart, codeIdx) => {
+    if (!codePart) return;
+    if (codePart.startsWith("`") && codePart.endsWith("`") && codePart.length >= 2) {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${codeIdx}`}
+          className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.85em] text-slate-800 dark:bg-slate-800 dark:text-slate-200"
+        >
+          {renderMathTokens(codePart.slice(1, -1), segments, `${keyPrefix}-c-${codeIdx}`)}
+        </code>,
+      );
+      return;
+    }
+
+    const boldParts = codePart.split(BOLD_SPLIT);
+    boldParts.forEach((boldPart, boldIdx) => {
+      if (!boldPart) return;
+      if (boldPart.startsWith("**") && boldPart.endsWith("**") && boldPart.length > 4) {
         nodes.push(
-          <code
-            key={`${keyPrefix}-c-${partIdx}-${codeIdx}`}
-            className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.85em] text-slate-800 dark:bg-slate-800 dark:text-slate-200"
+          <strong
+            key={`${keyPrefix}-b-${codeIdx}-${boldIdx}`}
+            className="font-semibold text-slate-950 dark:text-white"
           >
-            {codePart.slice(1, -1)}
-          </code>,
+            {renderMathTokens(boldPart.slice(2, -2), segments, `${keyPrefix}-b-${codeIdx}-${boldIdx}`)}
+          </strong>,
         );
         return;
       }
 
-      const boldParts = codePart.split(BOLD_SPLIT);
-      boldParts.forEach((boldPart, boldIdx) => {
-        if (!boldPart) return;
-        if (boldPart.startsWith("**") && boldPart.endsWith("**") && boldPart.length > 4) {
+      const italicParts = boldPart.split(ITALIC_SPLIT);
+      italicParts.forEach((italicPart, italicIdx) => {
+        if (!italicPart) return;
+        if (italicPart.startsWith("*") && italicPart.endsWith("*") && italicPart.length > 2) {
           nodes.push(
-            <strong
-              key={`${keyPrefix}-b-${partIdx}-${codeIdx}-${boldIdx}`}
-              className="font-semibold text-slate-950 dark:text-white"
-            >
-              {boldPart.slice(2, -2)}
-            </strong>,
+            <em key={`${keyPrefix}-i-${codeIdx}-${boldIdx}-${italicIdx}`}>
+              {renderMathTokens(
+                italicPart.slice(1, -1),
+                segments,
+                `${keyPrefix}-i-${codeIdx}-${boldIdx}-${italicIdx}`,
+              )}
+            </em>,
           );
-          return;
+        } else {
+          nodes.push(
+            ...renderMathTokens(
+              italicPart,
+              segments,
+              `${keyPrefix}-t-${codeIdx}-${boldIdx}-${italicIdx}`,
+            ),
+          );
         }
-
-        const italicParts = boldPart.split(ITALIC_SPLIT);
-        italicParts.forEach((italicPart, italicIdx) => {
-          if (!italicPart) return;
-          if (italicPart.startsWith("*") && italicPart.endsWith("*") && italicPart.length > 2) {
-            nodes.push(
-              <em key={`${keyPrefix}-i-${partIdx}-${codeIdx}-${boldIdx}-${italicIdx}`}>
-                {italicPart.slice(1, -1)}
-              </em>,
-            );
-          } else {
-            nodes.push(
-              <Fragment key={`${keyPrefix}-t-${partIdx}-${codeIdx}-${boldIdx}-${italicIdx}`}>
-                {italicPart}
-              </Fragment>,
-            );
-          }
-        });
       });
     });
   });

@@ -351,11 +351,14 @@ describe("AI session authority and recovery",()=>{
   it("requires the current AI processing consent",async()=>{
     db.put("policy_documents/ai-notice",{status:"active"});await expect(start()).rejects.toThrow("privacy notice");expect(generate).not.toHaveBeenCalled();
   });
-  it("allows active accounts unless pilot access is revoked",async()=>{
+  it("allows active accounts by default without a pilot_roster entry and blocks revoked or suspended accounts",async()=>{
     db.records.delete("pilot_roster/alice");
-    expect((await start()).session.needsOpening).toBe(false);
-    db.put("pilot_roster/alice",{status:"revoked"});await expect(start()).rejects.toThrow("not currently admitted");
-    db.put("users/alice",{status:"suspended"});await expect(start()).rejects.toThrow("not active");
+    expect((await start()).session.id).toBeTruthy();
+    db.put("pilot_roster/alice",{status:"revoked"});
+    await expect(start()).rejects.toMatchObject({status:403,message:expect.stringContaining("revoked")});
+    db.put("pilot_roster/alice",{status:"admitted"});
+    db.put("users/alice",{status:"suspended"});
+    await expect(start()).rejects.toMatchObject({status:403,message:expect.stringContaining("not active")});
   });
   it("reports remaining launch blockers together before reserving work",async()=>{
     db.put("system_settings/pilot",{state:"closed",enabledTopicIds:[]});
@@ -1797,5 +1800,88 @@ describe('remediation regressions across the six core features', () => {
     expect(strippedTurn.tutorMessage.visual).toBeUndefined();
     expect(strippedTurn.tutorMessage.text).toContain('center of the three numbers');
     expect(generate).toHaveBeenCalledTimes(callsBeforeLeakCheck + 1);
+  });
+
+  it('completes Stage 4 immediately when Gemini congratulates mastery even if questionStage is interpretation or message mentions represents', async () => {
+    let { session } = await start();
+    generate.mockResolvedValue(response({ accepted: true }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'problem_understanding',
+      response: { plainText: 'Find the arithmetic mean of 4, 8, and 12.' }, requestId: crypto.randomUUID(),
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'method_selection',
+      response: { plainText: 'Use the mean because all three observations carry equal weight.' }, requestId: crypto.randomUUID(),
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'guided_computation_or_proof',
+      response: { plainText: '4 + 8 + 12 = 24, and 24 / 3 = 8.' }, requestId: crypto.randomUUID(),
+    }));
+    expect(session.currentPhase).toBe('verification_and_checking');
+
+    const congratsMessage =
+      "Fantastic job! You've nailed both the calculation and what it represents: 8 is the equal share per observation. You've mastered all the steps from understanding the problem to interpreting your results. Excellent work!";
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      demonstratedStages: ['interpretation'],
+      questionStage: 'interpretation',
+      evidence: ['Interpreted 8 as the equal-share average across the 3 values.'],
+      message: congratsMessage,
+      question: 'What does this probability represent?',
+    }));
+
+    const done = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: 'verification_and_checking',
+      response: { plainText: '8 is the equal share per observation across all three values' },
+      requestId: crypto.randomUUID(),
+    });
+
+    expect(done.session.currentPhase).toBe('controlled_solution_release');
+    expect(done.session.gates.verification_and_checking.status).toBe('accepted');
+    expect(done.session.gates.result_interpretation.status).toBe('accepted');
+    expect(done.session.stageProgress.interpretation.status).toBe('completed');
+    expect(done.tutorMessage.text).toContain('View step-by-step solution');
+  });
+
+  it('does not falsely reject Stage 4 interpretation as computational_error when computation is already mastered and echoed in demonstratedStages', async () => {
+    let { session } = await start();
+    generate.mockResolvedValue(response({ accepted: true }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'problem_understanding',
+      response: { plainText: 'Find the arithmetic mean of 4, 8, and 12.' }, requestId: crypto.randomUUID(),
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'method_selection',
+      response: { plainText: 'Use the mean because all three observations carry equal weight.' }, requestId: crypto.randomUUID(),
+    }));
+    ({ session } = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id, revision: session.revision, expectedPhase: 'guided_computation_or_proof',
+      response: { plainText: '4 + 8 + 12 = 24, and 24 / 3 = 8.' }, requestId: crypto.randomUUID(),
+    }));
+    expect(session.currentPhase).toBe('verification_and_checking');
+
+    generate.mockResolvedValueOnce(response({
+      accepted: true,
+      outcome: 'correct_complete',
+      demonstratedStages: ['computation', 'interpretation'],
+      evidence: ['Interpreted the rounded 30.56% meaning across repeated trials.'],
+      message: "Fantastic job! You've mastered all the steps and interpreted the result clearly. Excellent work!",
+      question: 'Ready to view your step-by-step solution?',
+    }));
+
+    const done = await service.operation('evaluatePhaseResponse', {
+      sessionId: session.id,
+      revision: session.revision,
+      expectedPhase: 'verification_and_checking',
+      response: { plainText: 'theres 30.56% chance across many repetitions' },
+      requestId: crypto.randomUUID(),
+    });
+
+    expect(done.session.currentPhase).toBe('controlled_solution_release');
+    expect(done.session.stageProgress.interpretation.status).toBe('completed');
+    expect(done.diagnosis?.category).toBe('none');
   });
 });

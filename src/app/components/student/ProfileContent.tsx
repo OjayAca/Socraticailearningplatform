@@ -812,7 +812,7 @@ export function ProfileContent() {
         <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
           <h3 className="font-bold">Verify your email</h3>
           <p className="mt-2 text-sm">
-            Pilot admission requires a verified email and an administrator invitation.
+            Verify your email address to start AI practice sessions.
           </p>
           <div className="mt-3 flex flex-col gap-3 sm:flex-row">
             <button

@@ -7,12 +7,87 @@ interface PositionedNode {
   x: number;
   y: number;
   depth: number;
+  hasChildren: boolean;
+  wrappedLines: string[];
+}
+
+function estimateLabelWidth(text: string, fontSize: number): number {
+  let width = 0;
+  for (const ch of text) {
+    if ("ilI1., '()|!:;".includes(ch)) {
+      width += 0.36 * fontSize;
+    } else if ("WMGOQ".includes(ch)) {
+      width += 0.78 * fontSize;
+    } else if (ch >= "A" && ch <= "Z") {
+      width += 0.68 * fontSize;
+    } else {
+      width += 0.58 * fontSize;
+    }
+  }
+  return width + 4;
+}
+
+function maxLineWidth(lines: readonly string[], fontSize: number): number {
+  return lines.reduce((max, line) => Math.max(max, estimateLabelWidth(line, fontSize)), 0);
+}
+
+function wrapSvgLabel(text: string, maxCharsPerLine: number): string[] {
+  const cleaned = text.trim().replace(/\s+/g, " ");
+  if (!cleaned) return [""];
+  if (cleaned.length <= maxCharsPerLine) return [cleaned];
+
+  const words = cleaned.split(" ");
+  const lines: string[] = [];
+  let current = "";
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length <= maxCharsPerLine) {
+      current = candidate;
+      continue;
+    }
+    if (current) {
+      lines.push(current);
+      if (lines.length === 2) {
+        const prev = lines[1];
+        lines[1] =
+          prev.length >= maxCharsPerLine
+            ? `${prev.slice(0, maxCharsPerLine - 1).trimEnd()}…`
+            : `${prev}…`;
+        return lines;
+      }
+      current = word;
+    } else {
+      lines.push(`${word.slice(0, maxCharsPerLine - 1)}…`);
+      if (lines.length === 2) return lines;
+      current = "";
+    }
+  }
+
+  if (current) {
+    if (lines.length < 2) {
+      lines.push(current);
+    } else {
+      const prev = lines[1];
+      lines[1] =
+        prev.length >= maxCharsPerLine
+          ? `${prev.slice(0, maxCharsPerLine - 1).trimEnd()}…`
+          : `${prev}…`;
+    }
+  }
+
+  return lines.slice(0, 2);
+}
+
+function computeBranchPillWidth(label: string): number {
+  return Math.max(46, Math.ceil(estimateLabelWidth(label, 10)) + 20);
 }
 
 function buildTreeLayout(data: ProbabilityTreeData): {
   positioned: Map<string, PositionedNode>;
   rootX: number;
   rootY: number;
+  rootLines: string[];
   width: number;
   height: number;
 } {
@@ -48,30 +123,76 @@ function buildTreeLayout(data: ProbabilityTreeData): {
   }
 
   const rootCenter = assignPositions(null, 1);
-  const totalLeaves = Math.max(leafCounter, 2);
-  const stepY = 54;
-  const padY = 28;
-  const colWidth = maxDepth >= 3 ? 135 : 165;
-  const rootX = 52;
-  const width = rootX + maxDepth * colWidth + 95;
-  const height = totalLeaves * stepY + padY * 2;
+  const rootLines = wrapSvgLabel(data.rootLabel, 18);
+  const rootLabelWidth = maxLineWidth(rootLines, 11);
+  const rootX = Math.max(68, Math.ceil(rootLabelWidth / 2) + 20);
+
+  let maxBranchPillWidth = 46;
+  let maxInternalLabelWidth = rootLabelWidth;
+  const wrappedById = new Map<string, string[]>();
+  const hasChildrenById = new Map<string, boolean>();
+
+  for (const node of data.nodes) {
+    const hasChildren = (childrenMap.get(node.id)?.length ?? 0) > 0;
+    hasChildrenById.set(node.id, hasChildren);
+    const wrappedLines = wrapSvgLabel(node.label, hasChildren ? 18 : 26);
+    wrappedById.set(node.id, wrappedLines);
+    if (hasChildren) {
+      maxInternalLabelWidth = Math.max(maxInternalLabelWidth, maxLineWidth(wrappedLines, 11));
+    }
+    if (node.branchLabel) {
+      maxBranchPillWidth = Math.max(maxBranchPillWidth, computeBranchPillWidth(node.branchLabel));
+    }
+  }
+
+  const colWidth = Math.max(
+    160,
+    maxBranchPillWidth + 76,
+    Math.ceil(maxInternalLabelWidth * 0.9) + 34,
+  );
+  const stepY = 78;
+  const padTop = 34;
+  const padBottom = 58;
+  const isSingleLeaf = leafCounter <= 1;
+  const height = isSingleLeaf ? 160 : leafCounter * stepY + padTop + padBottom;
+  const singleRowY = 66;
 
   const positioned = new Map<string, PositionedNode>();
+  let maxLeafRightExtent = rootX + maxDepth * colWidth + 102;
+
   for (const node of data.nodes) {
     const depth = depths.get(node.id) ?? 1;
     const yIdx = rawY.get(node.id) ?? 0;
+    const hasChildren = hasChildrenById.get(node.id) ?? false;
+    const wrappedLines = wrappedById.get(node.id) ?? [node.label];
+    const x = rootX + depth * colWidth;
+    const y = isSingleLeaf ? singleRowY : padTop + yIdx * stepY + stepY / 2;
     positioned.set(node.id, {
       node,
-      x: rootX + depth * colWidth,
-      y: padY + yIdx * stepY + stepY / 2,
+      x,
+      y,
       depth,
+      hasChildren,
+      wrappedLines,
     });
+    if (!hasChildren) {
+      maxLeafRightExtent = Math.max(
+        maxLeafRightExtent,
+        x + 17 + maxLineWidth(wrappedLines, 11),
+      );
+    }
   }
+
+  const width = Math.max(
+    rootX + maxDepth * colWidth + 130,
+    Math.ceil(maxLeafRightExtent) + 28,
+  );
 
   return {
     positioned,
     rootX,
-    rootY: padY + rootCenter * stepY + stepY / 2,
+    rootY: isSingleLeaf ? singleRowY : padTop + rootCenter * stepY + stepY / 2,
+    rootLines,
     width,
     height,
   };
@@ -112,9 +233,10 @@ export function ProbabilityTreeVisual({
         viewBox={`0 0 ${layout.width} ${layout.height}`}
         role="img"
         aria-label="Interactive probability tree diagram"
-        className="min-w-[340px] w-full select-none rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 dark:border-slate-700/80 dark:bg-slate-950/60"
+        style={{ minWidth: `${Math.min(layout.width, 460)}px` }}
+        className="w-full select-none rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 dark:border-slate-700/80 dark:bg-slate-950/60"
       >
-        {/* Edges */}
+        {/* Layer 1: Edges */}
         {data.nodes.map((node) => {
           const target = layout.positioned.get(node.id);
           if (!target) return null;
@@ -124,64 +246,80 @@ export function ProbabilityTreeVisual({
           const x2 = target.x;
           const y2 = target.y;
           const active = highlightedNodeIds.has(node.id);
-          const midX = (x1 + x2) / 2;
-          const midY = (y1 + y2) / 2 - 7;
-          const clickable = Boolean(node.partId);
 
           return (
-            <g key={`edge-${node.id}`}>
-              <line
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                stroke={active ? "#7c3aed" : "#94a3b8"}
-                strokeWidth={active ? 2.5 : 1.5}
+            <line
+              key={`edge-${node.id}`}
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={active ? "#7c3aed" : "#94a3b8"}
+              strokeWidth={active ? 2.5 : 1.5}
+            />
+          );
+        })}
+
+        {/* Layer 2: Branch Pills */}
+        {data.nodes.map((node) => {
+          if (!node.branchLabel) return null;
+          const target = layout.positioned.get(node.id);
+          if (!target) return null;
+          const parentPos = node.parentId ? layout.positioned.get(node.parentId) : null;
+          const x1 = parentPos ? parentPos.x : layout.rootX;
+          const y1 = parentPos ? parentPos.y : layout.rootY;
+          const x2 = target.x;
+          const y2 = target.y;
+          const active = highlightedNodeIds.has(node.id);
+          const clickable = Boolean(node.partId);
+          const pillX = x1 + (x2 - x1) * 0.54;
+          const pillY = y1 + (y2 - y1) * 0.54;
+          const pillW = computeBranchPillWidth(node.branchLabel);
+          const pillH = 20;
+
+          return (
+            <g
+              key={`branch-${node.id}`}
+              role={clickable ? "button" : undefined}
+              tabIndex={clickable ? 0 : undefined}
+              aria-label={`Branch ${node.branchLabel}`}
+              onClick={() => node.partId && onSelectPart(node.partId)}
+              onKeyDown={(event) => {
+                if (clickable && (event.key === "Enter" || event.key === " ")) {
+                  event.preventDefault();
+                  if (node.partId) onSelectPart(node.partId);
+                }
+              }}
+              className={clickable ? "cursor-pointer focus:outline-none" : undefined}
+            >
+              <rect
+                x={pillX - pillW / 2}
+                y={pillY - pillH / 2}
+                width={pillW}
+                height={pillH}
+                rx={10}
+                className={
+                  active
+                    ? "fill-violet-100 stroke-violet-500 dark:fill-violet-950 dark:stroke-violet-400"
+                    : "fill-white stroke-slate-300 dark:fill-slate-900 dark:stroke-slate-700"
+                }
+                strokeWidth={1.2}
               />
-              {node.branchLabel && (
-                <g
-                  role={clickable ? "button" : undefined}
-                  tabIndex={clickable ? 0 : undefined}
-                  aria-label={`Branch ${node.branchLabel}`}
-                  onClick={() => node.partId && onSelectPart(node.partId)}
-                  onKeyDown={(event) => {
-                    if (clickable && (event.key === "Enter" || event.key === " ")) {
-                      event.preventDefault();
-                      if (node.partId) onSelectPart(node.partId);
-                    }
-                  }}
-                  className={clickable ? "cursor-pointer" : undefined}
-                >
-                  <rect
-                    x={midX - 28}
-                    y={midY - 10}
-                    width={56}
-                    height={16}
-                    rx={6}
-                    className={
-                      active
-                        ? "fill-violet-100 stroke-violet-500 dark:fill-violet-950 dark:stroke-violet-400"
-                        : "fill-white/95 stroke-slate-200 dark:fill-slate-900 dark:stroke-slate-700"
-                    }
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={midX}
-                    y={midY + 2}
-                    textAnchor="middle"
-                    className={`text-[10px] font-semibold ${
-                      active ? "fill-violet-800 dark:fill-violet-200" : "fill-slate-700 dark:fill-slate-300"
-                    }`}
-                  >
-                    {node.branchLabel}
-                  </text>
-                </g>
-              )}
+              <text
+                x={pillX}
+                y={pillY + 3.5}
+                textAnchor="middle"
+                className={`text-[10px] font-semibold ${
+                  active ? "fill-violet-800 dark:fill-violet-200" : "fill-slate-700 dark:fill-slate-300"
+                }`}
+              >
+                {node.branchLabel}
+              </text>
             </g>
           );
         })}
 
-        {/* Root node */}
+        {/* Layer 3: Root node & Child nodes */}
         <g>
           <circle
             cx={layout.rootX}
@@ -192,15 +330,20 @@ export function ProbabilityTreeVisual({
           />
           <text
             x={layout.rootX}
-            y={layout.rootY + 29}
+            y={layout.rootY + 28}
             textAnchor="middle"
-            className="fill-slate-700 text-[11px] font-bold dark:fill-slate-200"
+            paintOrder="stroke"
+            strokeWidth={3}
+            className="fill-slate-700 stroke-slate-50 text-[11px] font-bold dark:fill-slate-200 dark:stroke-slate-950"
           >
-            {data.rootLabel}
+            {layout.rootLines.map((line, idx) => (
+              <tspan key={idx} x={layout.rootX} dy={idx === 0 ? 0 : 13}>
+                {line}
+              </tspan>
+            ))}
           </text>
         </g>
 
-        {/* Child nodes */}
         {data.nodes.map((node) => {
           const pos = layout.positioned.get(node.id);
           if (!pos) return null;
@@ -256,17 +399,43 @@ export function ProbabilityTreeVisual({
                   strokeWidth={2}
                 />
               )}
-              <text
-                x={pos.x + 17}
-                y={pos.y + 4}
-                className={`text-[11px] font-semibold ${
-                  selected
-                    ? "fill-violet-800 dark:fill-violet-200"
-                    : "fill-slate-800 dark:fill-slate-200"
-                }`}
-              >
-                {node.label}
-              </text>
+              {pos.hasChildren ? (
+                <text
+                  x={pos.x}
+                  y={pos.y + 25}
+                  textAnchor="middle"
+                  paintOrder="stroke"
+                  strokeWidth={3}
+                  className={`stroke-slate-50 text-[11px] font-semibold dark:stroke-slate-950 ${
+                    selected
+                      ? "fill-violet-800 dark:fill-violet-200"
+                      : "fill-slate-800 dark:fill-slate-200"
+                  }`}
+                >
+                  {pos.wrappedLines.map((line, idx) => (
+                    <tspan key={idx} x={pos.x} dy={idx === 0 ? 0 : 13}>
+                      {line}
+                    </tspan>
+                  ))}
+                </text>
+              ) : (
+                <text
+                  x={pos.x + 17}
+                  y={pos.wrappedLines.length > 1 ? pos.y - 2 : pos.y + 4}
+                  textAnchor="start"
+                  className={`text-[11px] font-semibold ${
+                    selected
+                      ? "fill-violet-800 dark:fill-violet-200"
+                      : "fill-slate-800 dark:fill-slate-200"
+                  }`}
+                >
+                  {pos.wrappedLines.map((line, idx) => (
+                    <tspan key={idx} x={pos.x + 17} dy={idx === 0 ? 0 : 13}>
+                      {line}
+                    </tspan>
+                  ))}
+                </text>
+              )}
             </g>
           );
         })}

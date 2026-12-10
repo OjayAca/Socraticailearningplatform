@@ -1,4 +1,4 @@
-import type { OwnProblemInput, ProblemAnalysisTopicOption, SolverStage, Subject } from "../../packages/contracts/src/index";
+import type { OwnProblemInput, ProblemAnalysisTopicOption, ReasoningPhase, SolverStage, Subject } from "../../packages/contracts/src/index";
 import { CUSTOM_FAMILIES } from "../../src/lib/learning/custom-problem-config";
 import { studentOperationResult } from "../../src/lib/learning/student-response";
 import { containsExcludedContent, isValidatedTopic, VALIDATED_TOPICS, type CurriculumSubtopic } from "../../src/data/validated-curriculum";
@@ -67,6 +67,55 @@ function responseMatchesPhases(
   return (response.demonstratedStages ?? []).some(stage =>
     SOLVER_STAGE_PHASES[stage].some(phase => phases.includes(phase)),
   );
+}
+
+const CONCLUDING_COMPLETION_RE =
+  /\b(?:mastered\s+all|completed\s+this\s+problem|worked\s+through\s+this\s+problem|all\s+(?:four\s+)?(?:steps|stages|dimensions)\s+(?:are\s+)?(?:complete|mastered)|view\s+(?:your\s+)?step-by-step\s+solution|review\s+(?:your\s+)?step-by-step\s+solution|critical\s+thinking\s+scorecard|ready\s+to\s+view\s+(?:your\s+)?(?:step-by-step\s+)?solution)\b/i;
+
+const SOLUTION_INVITE_QUESTION_RE =
+  /\b(?:view\s+(?:your\s+)?step-by-step\s+solution|review\s+(?:your\s+)?step-by-step\s+solution|scorecard|ready\s+to\s+view|another\s+problem|next\s+problem|new\s+.*challenge)\b/i;
+
+const INTERPRETATION_FOLLOW_UP_RE =
+  /\b(?:what\s+does|in\s+plain\s+terms|in\s+context|tell\s+us|mean(?:s|ing)?|interpret|represent(?:s|ing)?|describe(?:s|ing)?|summarize(?:s|ing)?)\b/i;
+
+/**
+ * Determines whether an accepted `verification_and_checking` turn is actually asking the learner
+ * a genuine follow-up question for `result_interpretation` before unlocking the worked solution.
+ *
+ * @param turn - Parsed tutor turn returned for the current response.
+ * @param currentPhase - Active reasoning gate prior to applying phase acceptance.
+ * @param acceptedStages - Solver stages accepted on this turn.
+ * @returns `true` only when Stage 4 should pause at `result_interpretation` for a real follow-up question.
+ */
+function isAwaitingFinalInterpretation(
+  turn: Pick<Turn, "message" | "question" | "missingCriterion">,
+  currentPhase: ReasoningPhase,
+  acceptedStages: readonly SolverStage[],
+): boolean {
+  if (currentPhase !== "verification_and_checking" || !acceptedStages.includes("interpretation")) {
+    return false;
+  }
+
+  const displayedText = turn.message?.trim() ? turn.message.trim() : (turn.question?.trim() ?? "");
+  if (!displayedText || CONCLUDING_COMPLETION_RE.test(displayedText)) {
+    return false;
+  }
+
+  const sentences = displayedText
+    .split(/(?<=[.!?])\s+|\r?\n+/)
+    .map(part => part.trim())
+    .filter(Boolean);
+  const questionSentences = sentences.filter(part => part.endsWith("?"));
+  if (questionSentences.length === 0) {
+    return false;
+  }
+
+  const lastQuestion = questionSentences[questionSentences.length - 1];
+  if (SOLUTION_INVITE_QUESTION_RE.test(lastQuestion)) {
+    return false;
+  }
+
+  return turn.missingCriterion === "result_interpretation" || INTERPRETATION_FOLLOW_UP_RE.test(lastQuestion);
 }
 
 export class LearningService {
@@ -324,7 +373,7 @@ export class LearningService {
     ensure(policy.data?.status === "active" && policy.data?.aiProcessingVersion === "gemini-free-v1", "The administrator must publish the Gemini learning privacy notice before AI sessions begin.", 503);
     ensure(consent.data?.version === version, "Read and acknowledge the current learning privacy notice before continuing.", 403);
     ensure(pilot.data?.state !== "write-freeze", "Learning is temporarily paused by your administrator. Your saved work remains available.", 503);
-    ensure(roster.data?.status !== "revoked", "Your account is not currently admitted to AI practice.", 403);
+    ensure(roster.data?.status !== "revoked", "Your access to AI practice has been revoked by an administrator.", 403);
     return { profile: profile.data, pilot: pilot.data, privacy: privacy.data };
   }
   private isSessionExpired(
@@ -351,7 +400,7 @@ export class LearningService {
     const [pilot, roster] = await Promise.all([this.db.get("system_settings/pilot"), this.db.get(`pilot_roster/${this.uid}`)]);
     const blockers: string[] = [];
     if (pilot.data?.state !== "open") blockers.push("new sessions are paused in the pilot settings");
-    if (roster.data?.status === "revoked") blockers.push("your account needs pilot admission");
+    if (roster.data?.status === "revoked") blockers.push("your access to AI practice has been revoked");
     if (!pilot.data?.enabledTopicIds?.includes(topicId)) blockers.push("the selected topic is not enabled for the pilot");
     const backendDisabled = this.env.AI_ENABLED !== "true" || this.env.AI_FREE_TIER_CONFIRMED !== "true";
     if (backendDisabled) {
@@ -666,7 +715,11 @@ export class LearningService {
         if (answer && turn.accepted && turn.confidence === "high" && turn.category === "none") {
           candidateStages.add(stage);
         }
-        const enforcingComputationMath = stage === "computation" || candidateStages.has("computation");
+        const computationAlreadyMastered = SOLVER_STAGE_PHASES.computation.every(
+          p => s.gateStates?.[p]?.status === "accepted",
+        );
+        const enforcingComputationMath =
+          stage === "computation" || (candidateStages.has("computation") && !computationAlreadyMastered);
         const math: "correct" | "incorrect" | "unsupported" = !answer
           ? "unsupported"
           : arithmetic
@@ -833,17 +886,11 @@ export class LearningService {
           if (accepted) {
             updates.recoveryMode = false;
             updates.stageOpenCategories = [];
-            const closingQuestion = extractTurnQuestion(turn);
-            const asksInterpretationFollowUp = Boolean(turn.message?.trim())
-              && /\b(?:what\s+does|in\s+plain\s+terms|in\s+context|tell\s+us|mean(?:s|ing)?|interpret|represent(?:s|ing)?|describe(?:s|ing)?|summarize(?:s|ing)?)\b/i.test(closingQuestion)
-              && !/\b(?:view\s+step-by-step\s+solution|scorecard|ready\s+to\s+view)\b/i.test(closingQuestion);
-            const awaitingFinalInterpretation = s.currentPhase === "verification_and_checking"
-              && acceptedStages.includes("interpretation")
-              && (
-                turn.missingCriterion === "result_interpretation"
-                || turn.questionStage === "interpretation"
-                || asksInterpretationFollowUp
-              );
+            const awaitingFinalInterpretation = isAwaitingFinalInterpretation(
+              turn,
+              s.currentPhase,
+              acceptedStages,
+            );
             const acceptedPhases = acceptedStages
               .flatMap(st => SOLVER_STAGE_PHASES[st])
               .filter(phase => !(awaitingFinalInterpretation && phase === "result_interpretation"));

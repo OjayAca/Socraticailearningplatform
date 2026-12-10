@@ -319,8 +319,10 @@ export function SecureSession() {
   useEffect(() => {
     const viewport = scrollRef.current;
     if (!viewport) return;
-    if (nearBottom.current) viewport.scrollTop = viewport.scrollHeight;
-  }, [messages, pendingText, loading]);
+    if (nearBottom.current || (session && !isReasoningPhase(session.currentPhase))) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+  }, [messages, pendingText, loading, session]);
 
   useEffect(() => {
     if (!loading && restoreComposerFocus.current) {

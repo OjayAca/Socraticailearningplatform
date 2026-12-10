@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   adminExportReport: vi.fn(),
   adminManageUser: vi.fn(),
   adminOverrideSessionSupport: vi.fn(),
+  adminPilotRoster: vi.fn(),
   adminPublishAnnouncement: vi.fn(),
   adminQueryReport: vi.fn(),
   adminReviewSession: vi.fn(),
@@ -48,7 +49,7 @@ vi.mock("@/lib/firebase", () => ({ db: {} }));
 vi.mock("@/lib/secure-api", () => ({
   getPilotStatus: async () => ({ state: "closed", enabledTopicIds: [], admitted: false }),
   adminSetPilot: async () => ({ state: "closed", enabledTopicIds: [] }),
-  adminPilotRoster: vi.fn(),
+  adminPilotRoster: mocks.adminPilotRoster,
   adminDeleteUser: mocks.adminDeleteUser,
   adminExportReport: mocks.adminExportReport,
   adminManageUser: mocks.adminManageUser,
@@ -525,5 +526,47 @@ describe("administrator review safeguards", () => {
       await screen.findByText("Synced verification for 2 accounts (1 updated, 2 verified, 0 unverified)."),
     ).toBeVisible();
     expect(mocks.adminSyncEmailVerification).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows default-open class access in Student Roster and supports revoking and restoring access", async () => {
+    mocks.adminPilotRoster.mockImplementation(async (_uid: string, status: string) => ({ status }));
+    mocks.getDocs
+      .mockResolvedValueOnce(snapshot([]))
+      .mockResolvedValueOnce(
+        snapshot([
+          { id: "student-default", displayName: "Default Learner", email: "default@example.com", role: "student", status: "active", emailVerified: true },
+          { id: "student-revoked", displayName: "Revoked Learner", email: "revoked@example.com", role: "student", status: "active", emailVerified: true },
+        ]),
+      )
+      .mockResolvedValueOnce(snapshot([{ id: "student-revoked", status: "revoked" }]));
+
+    renderRoute(<SecureAdminMaintenance />);
+    fireEvent.click(await screen.findByRole("button", { name: /student roster/i }));
+
+    await screen.findByText("Default Learner");
+    expect(screen.getAllByText("Active (default)").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Active class access")).toBeVisible();
+
+    const restoreDefault = screen.getByRole("button", { name: "Restore access for Default Learner" });
+    const revokeDefault = screen.getByRole("button", { name: "Revoke Default Learner" });
+    const restoreRevoked = screen.getByRole("button", { name: "Restore access for Revoked Learner" });
+    const revokeRevoked = screen.getByRole("button", { name: "Revoke Revoked Learner" });
+
+    expect(restoreDefault).toBeDisabled();
+    expect(revokeDefault).toBeEnabled();
+    expect(restoreRevoked).toBeEnabled();
+    expect(revokeRevoked).toBeDisabled();
+
+    fireEvent.click(revokeDefault);
+    await waitFor(() =>
+      expect(mocks.adminPilotRoster).toHaveBeenCalledWith("student-default", "revoked"),
+    );
+    expect(await screen.findByText("Class access for Default Learner has been revoked.")).toBeVisible();
+
+    fireEvent.click(restoreRevoked);
+    await waitFor(() =>
+      expect(mocks.adminPilotRoster).toHaveBeenCalledWith("student-revoked", "admitted"),
+    );
+    expect(await screen.findByText("Class access for Revoked Learner has been restored.")).toBeVisible();
   });
 });

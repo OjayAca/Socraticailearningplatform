@@ -176,4 +176,66 @@ describe("interactive visual cards inside TutorMessageBubble", () => {
     expect(conceptRender.getByText("Each input maps to at most one output.")).toBeVisible();
     conceptRender.unmount();
   });
+
+  it("positions internal probability tree labels below nodes, expands branch pills, and avoids leaf clipping", () => {
+    const deepChainTree: TutorVisual = {
+      kind: "probability_tree",
+      title: "Two Dice Complementary View",
+      parts: [
+        { id: "d1", label: "Die 1", explanation: "Five of six outcomes are not a 6." },
+        { id: "d2", label: "Die 2", explanation: "Rolls a 6 or not a 6 independently." },
+      ],
+      tree: {
+        rootLabel: "Start Roll",
+        nodes: [
+          { id: "n1", parentId: null, label: "Roll 2 Dice", nodeType: "decision", partId: "d1" },
+          { id: "n2", parentId: "n1", label: "Not a 6 on Die 1", branchLabel: "5/6", partId: "d1" },
+          { id: "n3", parentId: "n2", label: "Not a 6 on Die 2", branchLabel: "5/6", partId: "d2" },
+        ],
+      },
+    };
+
+    const deepRender = render(<TutorMessageBubble role="assistant" text="Deep tree" visual={deepChainTree} />);
+    const deepSvg = deepRender.getByRole("img", { name: "Interactive probability tree diagram" });
+    const deepViewBox = deepSvg.getAttribute("viewBox")?.split(" ").map(Number) ?? [];
+    const internalText1 = deepRender.getByText("Roll 2 Dice").closest("text");
+    const internalText2 = deepRender.getByText("Not a 6 on Die 1").closest("text");
+    const leafText = deepRender.getByText("Not a 6 on Die 2").closest("text");
+    expect(internalText1).toHaveAttribute("text-anchor", "middle");
+    expect(internalText2).toHaveAttribute("text-anchor", "middle");
+    expect(leafText).toHaveAttribute("text-anchor", "start");
+    expect(Number(leafText?.getAttribute("x"))).toBeLessThan(deepViewBox[2] - 80);
+    deepRender.unmount();
+
+    const complementTree: TutorVisual = {
+      kind: "probability_tree",
+      title: "Applying the Complement Rule",
+      parts: [
+        { id: "c1", label: "P(No 6s) = 25/36", explanation: "Complement outcome." },
+        { id: "c2", label: "P(At least one 6) = ?", explanation: "Found by subtracting P(No 6s) from 1." },
+      ],
+      tree: {
+        rootLabel: "Total Probability (1)",
+        nodes: [
+          { id: "split", parentId: null, label: "1.00", nodeType: "decision" },
+          { id: "comp", parentId: "split", label: "No 6s (25/36)", branchLabel: "Complement", partId: "c1" },
+          { id: "want", parentId: "split", label: "At least one 6 (?)", branchLabel: "Desired Event", partId: "c2" },
+        ],
+      },
+    };
+
+    const compRender = render(<TutorMessageBubble role="assistant" text="Complement tree" visual={complementTree} />);
+    const compSvg = compRender.getByRole("img", { name: "Interactive probability tree diagram" });
+    const compViewBox = compSvg.getAttribute("viewBox")?.split(" ").map(Number) ?? [];
+    const splitLabel = compRender.getByText("1.00").closest("text");
+    const leafWant = compRender.getByText("At least one 6 (?)").closest("text");
+    const desiredPillGroup = compRender.getByRole("button", { name: "Branch Desired Event" });
+    const desiredPillRect = desiredPillGroup.querySelector("rect");
+
+    expect(splitLabel).toHaveAttribute("text-anchor", "middle");
+    expect(leafWant).toHaveAttribute("text-anchor", "start");
+    expect(Number(desiredPillRect?.getAttribute("width"))).toBeGreaterThan(56);
+    expect(Number(leafWant?.getAttribute("x"))).toBeLessThan(compViewBox[2] - 80);
+    compRender.unmount();
+  });
 });
