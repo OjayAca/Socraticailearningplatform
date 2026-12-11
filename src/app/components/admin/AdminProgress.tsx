@@ -741,7 +741,7 @@ export function SecureAdminProgress() {
                     setOverviewPage(1);
                     setScorecardPage(1);
                   }}
-                  placeholder="Search learner or academic profile"
+                  placeholder="Search learner by name, email, subject, or topic"
                   ariaLabel="Search learner progress"
                   clearAriaLabel="Clear learner search"
                 />

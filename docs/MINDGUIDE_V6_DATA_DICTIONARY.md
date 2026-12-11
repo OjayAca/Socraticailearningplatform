@@ -87,27 +87,14 @@ This document specifies the data structures and additive fields persisted in Fir
 
 ## 6. `users/{uid}` Profile Personalization Fields
 
-Academic enrollment fields (`academicProfile`, `course`, `yearLevel`, `section`, `academicProfileComplete`, and `lastAcademicProfileEdit`) have been removed from active registration, admin views, and Firestore write rules. Owner-editable personalization fields on `users/{uid}` are strictly bounded in `firestore.rules`:
+Academic enrollment fields (`academicProfile`, `course`, `yearLevel`, `section`, `academicProfileComplete`, and `lastAcademicProfileEdit`) have been removed from active registration, admin views, and Firestore write rules. Owners may update the following bounded personalization fields on `users/{uid}` alongside `displayName`, `preferences`, and `updatedAt` (enforced in `firestore.rules`):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `bio` | `string` (optional) | Single-line learner bio or study focus (`0..160` characters, no newline characters; empty string clears). |
+| `bio` | `string` (optional) | Single-line learner bio or study focus (`0..160` characters, no `\r`/`\n` newline characters; empty string clears). |
 | `avatar` | `UserAvatar` (optional) | Preset STEM avatar `{ icon: "initials" \| "sigma" \| "pi" \| "lambda" \| "compass" \| "network" \| "sparkles" \| "calculator", color: "indigo" \| "emerald" \| "amber" \| "rose" \| "sky" \| "violet" }`. |
-| `photoDataUrl` | `string \| null` (optional) | Client-cropped (`256×256`) raster base64 data URL (`image/webp`, `image/jpeg`, or `image/png`, max `100,000` characters; SVG rejected; `null` removes the custom photo and reverts to `avatar`). |
-| `pinnedAchievements` | `AchievementId[]` (optional) | Up to 3 unique `AchievementId` values showcased on the learner's hero profile card. |
-
----
-
-## 6. `users/{uid}` Profile Personalization Fields
-
-Academic enrollment fields (`academicProfile`, `academicProfileComplete`, `lastAcademicProfileEdit`) are removed. Owners may update the following bounded personalization fields alongside `displayName`, `preferences`, and `updatedAt`:
-
-| Field | Type | Description |
-| :--- | :--- | :--- |
-| `bio` | `string` (optional) | Single-line learner bio or focus (`0..160` chars, no `\r`/`\n`). |
-| `avatar` | `UserAvatar` (optional) | Preset badge `{ icon: AvatarIconId, color: AvatarColorId }`. |
-| `photoDataUrl` | `string \| null` (optional) | Square-cropped compressed raster base64 data URL (`data:image/(webp\|jpeg\|png);base64,...`, $\le 100{,}000$ chars) or `null` when removed. |
-| `pinnedAchievements` | `AchievementId[]` (optional) | Up to 3 unique earned achievement identifiers showcased on the profile hero card. |
+| `photoDataUrl` | `string \| null` (optional) | Client-cropped (`256×256`) compressed raster base64 data URL (`data:image/(webp\|jpeg\|png);base64,...`, $\le 100{,}000$ chars; SVG rejected; `null` removes the custom photo and reverts to `avatar`). |
+| `pinnedAchievements` | `AchievementId[]` (optional) | Up to 3 unique earned `AchievementId` values showcased on the learner's hero profile card. |
 | `preferences` | `UserPreferences` | Bounded appearance, workspace, and notification preferences: `liveAlertPopups` (`boolean`, default `true`), `alertCategories` (`{ scorecardReady, sessionReviews, achievements }`, each `boolean`, default `true`), `theme` (`"light" \| "dark" \| "system"`), `reducedMotion` (`boolean`, default `false`), `mathTextSize` (`"normal" \| "large"`, default `"normal"`), `mathKeyboardDefaultOpen` (`boolean`, default `false`), and `confirmBeforeLeavingSession` (`boolean`, default `true`). |
 
 ---

@@ -129,7 +129,7 @@ describe("administrator account safeguards", () => {
     renderRoute(<SecureAdminUsers />);
 
     await screen.findByText("Student One");
-    fireEvent.change(screen.getByPlaceholderText(/Search by name, email, student number, or section/i), { target: { value: "Second" } });
+    fireEvent.change(screen.getByPlaceholderText(/Search by name, email, role, or status/i), { target: { value: "Second" } });
     expect(screen.queryByText("Student One")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Actions for Second Learner" }));

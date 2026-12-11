@@ -643,7 +643,7 @@ export function SecureAdminUsers() {
               setSearch(nextValue);
               setPage(1);
             }}
-            placeholder="Search by name, email, student number, or section"
+            placeholder="Search by name, email, role, or status"
             ariaLabel="Search users"
             clearAriaLabel="Clear user search"
             className="flex-1"

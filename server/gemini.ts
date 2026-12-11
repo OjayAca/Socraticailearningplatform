@@ -612,7 +612,7 @@ function compactConversationForTutor(
  * @param maxContextChars - Remaining character budget inside the 32,000-char prompt envelope.
  * @returns Context payload sized within `maxContextChars` whenever feasible.
  */
-export function buildBudgetedTutorContext(context: TutorContext, maxContextChars: number) {
+function buildBudgetedTutorContext(context: TutorContext, maxContextChars: number) {
   const base = educationalContext(context);
   if (JSON.stringify(base).length <= maxContextChars) return base;
 
