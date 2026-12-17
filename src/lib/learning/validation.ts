@@ -227,7 +227,14 @@ const adminPublishAnnouncementSchema = z.object({
 
 const reportQuerySchema = z.object({
   requestId: requestId.optional(),
-  kind: z.enum(["learning_progress", "scorecards", "misconceptions", "activity", "usage"]),
+  kind: z.enum([
+    "learning_progress",
+    "topic_performance",
+    "scorecards",
+    "misconceptions",
+    "activity",
+    "usage",
+  ]),
   subject: subject.optional(),
   topic: z.string().trim().max(160).optional(),
   from: z.number().int().nonnegative().optional(),

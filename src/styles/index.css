@@ -4,43 +4,118 @@
 @import './landing.css';
 
 @media print {
-  body:has(.print-report) * {
-    visibility: hidden;
-  }
-
-  body:has(.print-report) .print-report,
-  body:has(.print-report) .print-report * {
-    visibility: visible;
-  }
-
-  body:has(.print-report) .print-report {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    background: white;
-    color: black;
-  }
-
   @page {
-    size: A4;
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  @page thinking-log-portrait {
+    size: A4 portrait;
     margin: 14mm;
   }
 
-  body {
+  html:has(.print-report),
+  body:has(.print-report),
+  body:has(.print-report) #root,
+  body:has(.print-report) *:has(.print-report) {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body:has(.print-report) aside,
+  body:has(.print-report) .app-shell > div > header,
+  body:has(.print-report) [data-sonner-toaster],
+  body:has(.print-report) [role="status"] {
+    display: none !important;
+  }
+
+  body:has(.print-report) .print-report {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .print-report [class*="print:hidden"] {
+    display: none !important;
+  }
+
+  .print-report .overflow-hidden,
+  .print-report .table-scroll {
+    overflow: visible !important;
+  }
+
+  .print-report table {
+    width: 100% !important;
+    min-width: 0 !important;
+    font-size: 11px !important;
+  }
+
+  .print-report th,
+  .print-report td {
+    padding: 6px 8px !important;
+    white-space: normal !important;
+    overflow-wrap: break-word !important;
+  }
+
+  .print-report .report-summary-card > div {
+    padding: 12px !important;
+    box-shadow: none !important;
+  }
+
+  .print-report .report-summary-card p {
+    margin-top: 8px !important;
+  }
+
+  .print-report .report-summary-card div.text-2xl {
+    font-size: 1.125rem !important;
+    line-height: 1.4 !important;
+  }
+
+  .print-report header,
+  .print-report .report-letterhead,
+  .print-report .report-executive-summary,
+  .print-report .report-summary-card,
+  .print-report .report-signoff {
+    break-inside: avoid;
+  }
+
+  .print-report thead {
+    display: table-header-group;
+  }
+
+  .print-report tr {
+    break-inside: avoid;
+  }
+
+  body:has(.thinking-log-print) {
     background: #fff !important;
     color: #0f172a;
   }
 
-  body * {
+  body:has(.thinking-log-print) * {
     visibility: hidden;
   }
 
-  .thinking-log-print,
-  .thinking-log-print * {
+  body:has(.thinking-log-print) .thinking-log-print,
+  body:has(.thinking-log-print) .thinking-log-print * {
     visibility: visible;
   }
 
   .thinking-log-print {
+    page: thinking-log-portrait;
     position: absolute;
     inset: 0;
     width: 100%;

@@ -25,10 +25,10 @@ import { OfflineBanner } from "./components/OfflineBanner";
  * The StoryboardNav has been removed (it was a Figma prototype artifact).
  */
 const Layout = () => (
-  <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-slate-50">
+  <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-slate-50 print:block print:h-auto print:overflow-visible print:bg-white">
     <OfflineBanner />
     <NotificationErrorBanner />
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain scroll-pt-16">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain scroll-pt-16 print:block print:overflow-visible">
       <Outlet />
     </div>
   </div>

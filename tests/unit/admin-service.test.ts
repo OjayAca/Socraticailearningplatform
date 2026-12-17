@@ -220,11 +220,99 @@ describe("actual administrator service with in-memory Firestore", () => {
     expect(exported.rows).toHaveLength(260); expect(exported.csv.split("\r\n")).toHaveLength(261);
     await expect(invoke("adminQueryReport", { kind: "usage", from: 300, to: 200 })).rejects.toThrow("start date");
   });
-  it.each(["learning_progress", "scorecards", "misconceptions", "activity", "usage"])("supports %s empty reports", async kind => {
+  it.each(["learning_progress", "topic_performance", "scorecards", "misconceptions", "activity", "usage"])("supports %s empty reports", async kind => {
     expect((await invoke("adminQueryReport", { kind })).rows).toEqual([]);
     const exported = await invoke("adminExportReport", {kind,output:"csv",exportReason:reason});
     expect(exported.csv).toContain('"kind"');
     expect(exported.csv.split("\r\n")).toHaveLength(1);
+  });
+  it("computes formative averages for Workflow v6 pending sessions and resolves missing learner names when identity is included", async () => {
+    memory.records.set("users/student", { role: "student", status: "active", displayName: "Ada Lovelace" });
+    memory.records.set("sessions/s1", {
+      studentId: "student",
+      studentName: "Learner",
+      status: "reviewed",
+      subject: "Discrete Mathematics",
+      topic: "Logic",
+      createdAt: 100,
+      submittedAt: 200,
+      statsCommittedAt: 200,
+      scorecard: { total: 82, rubricVersion: "structured-rubric-v3", calibrationStatus: "pending" },
+    });
+    memory.records.set("sessions/s2", {
+      studentId: "student",
+      status: "submitted",
+      subject: "Discrete Mathematics",
+      topic: "Sets",
+      createdAt: 150,
+      submittedAt: 300,
+      statsCommittedAt: 300,
+      scorecard: { total: 91, rubricVersion: "structured-rubric-v3", calibrationStatus: "pending" },
+    });
+
+    const identified = await invoke("adminQueryReport", { kind: "learning_progress", includeIdentity: true });
+    expect(identified.rows).toHaveLength(1);
+    expect(identified.rows[0]).toMatchObject({
+      learner: "Ada Lovelace",
+      sessionsCompleted: 2,
+      scoredSessions: 2,
+      averageFormativeScore: 86.5,
+      reviewedSessions: 1,
+      returnedSessions: 0,
+      awaitingReviewSessions: 1,
+      scoreTotal: 0,
+      averageCTScore: null,
+      calibratedSessions: 0,
+      excludedUncalibratedSessions: 2,
+    });
+
+    const pseudonymized = await invoke("adminQueryReport", { kind: "learning_progress", includeIdentity: false });
+    expect(pseudonymized.rows[0].learner).toMatch(/^Learner-[a-f0-9]{12}$/);
+    expect(JSON.stringify(pseudonymized)).not.toContain("Ada Lovelace");
+  });
+  it("aggregates Subject and Topic Performance metrics across sessions and learners", async () => {
+    memory.records.set("sessions/t1", {
+      studentId: "s1",
+      subject: "Quantitative Methods",
+      topic: "Probability",
+      createdAt: 100,
+      submittedAt: 200,
+      statsCommittedAt: 200,
+      scorecard: { total: 90 },
+      supportSummary: { hintsRequested: 0, completedIndependentlyAfterSupport: true },
+      adaptiveRecommendation: { masteryStatus: "Mastered" },
+      diagnosisSummary: ["none"],
+    });
+    memory.records.set("sessions/t2", {
+      studentId: "s2",
+      subject: "Quantitative Methods",
+      topic: "Probability",
+      createdAt: 120,
+      submittedAt: 250,
+      statsCommittedAt: 250,
+      scorecard: { total: 70 },
+      supportSummary: { hintsRequested: 2, completedIndependentlyAfterSupport: false },
+      adaptiveRecommendation: { masteryStatus: "Developing" },
+      diagnosisSummary: ["wrong_formula"],
+    });
+
+    const topicReport = await invoke("adminQueryReport", { kind: "topic_performance" });
+    expect(topicReport.rows).toHaveLength(1);
+    expect(topicReport.rows[0]).toMatchObject({
+      kind: "topic_performance",
+      subject: "Quantitative Methods",
+      topic: "Probability",
+      sessionsCompleted: 2,
+      uniqueLearners: 2,
+      averageFormativeScore: 80,
+      averageHintsUsed: 1,
+      independenceRate: 50,
+      masteredCount: 1,
+      developingCount: 1,
+      remediationCount: 0,
+      topMisconception: "wrong_formula",
+      misconceptionRate: 50,
+    });
   });
   it("fails fast on approved records during delete without scanning session subcollections", async () => {
     memory.records.set("problems/approved-question", { status: "approved" });

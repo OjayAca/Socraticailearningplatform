@@ -6,15 +6,20 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { VALIDATED_SUBJECTS, VALIDATED_TOPICS } from "@/data/validated-curriculum";
 import { adminExportReport, adminQueryReport } from "@/lib/secure-api";
+import { useAuthStore } from "@/stores/auth-store";
 import type { ReportExportResponse, ReportKind, Subject } from "@mindguide/contracts";
 import {
   Activity,
   BarChart3,
   BookOpen,
   BrainCircuit,
+  Calendar,
   Download,
+  Eye,
   Loader2,
   Printer,
+  RotateCcw,
+  Shield,
   SlidersHorizontal,
   Users,
   X,
@@ -24,12 +29,26 @@ import { Alert } from "../ui/alert";
 import { Tooltip } from "../ui/tooltip";
 import { AdminShell } from "./AdminShell";
 import {
+  ReportDataTable,
+  ReportExecutiveSummary,
+  ReportSummaryStrip,
+} from "./AdminReportView";
+import {
   AdminFilterPill,
   AdminSearchInput,
-  JsonTable,
   PageTitle,
 } from "./admin-shared";
 import { errorMessage } from "./admin-utils";
+import {
+  formatPrintReportTitle,
+  formatReportDate,
+  formatReportingPeriod,
+  matchesReportSearch,
+  REPORT_DATE_PRESETS,
+  resolveDatePresetBounds,
+  type ReportAppliedFilters,
+  type ReportDatePresetId,
+} from "./report-presentation";
 
 type ReportCategoryId = "learner_performance" | "subject_topic" | "scorecards" | "system_usage";
 
@@ -54,7 +73,7 @@ const REPORT_CATEGORIES: ReadonlyArray<ReportCategoryConfig> = [
   {
     id: "learner_performance",
     title: "Learner Performance Report",
-    description: "Completed sessions, average Critical Thinking scores, and practice progress per student.",
+    description: "Completed sessions, average formative scores, and admin review status per student.",
     defaultKind: "learning_progress",
     kinds: ["learning_progress"],
     Icon: Users,
@@ -62,15 +81,15 @@ const REPORT_CATEGORIES: ReadonlyArray<ReportCategoryConfig> = [
   {
     id: "subject_topic",
     title: "Subject and Topic Performance Report",
-    description: "Common mistakes and topic-level difficulty areas filtered by subject and topic.",
-    defaultKind: "misconceptions",
-    kinds: ["misconceptions"],
+    description: "Topic-level scores, learner independence, mastery breakdown, and common mistakes.",
+    defaultKind: "topic_performance",
+    kinds: ["topic_performance", "misconceptions"],
     Icon: BookOpen,
   },
   {
     id: "scorecards",
     title: "Critical Thinking Scorecard Report",
-    description: "Per-session accuracy, logical validity, method selection, and reflection scores.",
+    description: "Per-session accuracy, logical validity, method selection, and explanation scores.",
     defaultKind: "scorecards",
     kinds: ["scorecards"],
     Icon: BrainCircuit,
@@ -94,10 +113,12 @@ function categoryForKind(kind: ReportKind): ReportCategoryId {
 
 /**
  * Administrator report builder organized into four report categories,
- * supporting Manila date bounds, subject/topic/learner filtering, preview, CSV download, and print export.
+ * supporting Manila date bounds, quick presets, toolbar student-name privacy toggle,
+ * subject/topic/row filtering, KPI summaries, formatted preview, CSV download, and print export.
  */
 export function SecureAdminReports() {
   const navigate = useNavigate();
+  const userProfile = useAuthStore((state) => state.userProfile);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState<string>("");
@@ -106,7 +127,8 @@ export function SecureAdminReports() {
   const [total, setTotal] = useState<number | null>(null);
   const [kind, setKind] = useState<ReportKind>("learning_progress");
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [includeIdentity, setIncludeIdentity] = useState(false);
+  const [includeIdentity, setIncludeIdentity] = useState(true);
+  const [previewPseudonymized, setPreviewPseudonymized] = useState(false);
   const [reason, setReason] = useState(DEFAULT_EXPORT_REASON);
   const [exportModalFormat, setExportModalFormat] = useState<"csv" | "print" | null>(null);
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
@@ -124,24 +146,29 @@ export function SecureAdminReports() {
     ...(topic.trim() ? { topic: topic.trim() } : {}),
   };
 
+  const hasActiveFilters = Boolean(from || to || subject || topic.trim());
+
+  const activeDatePreset = useMemo<ReportDatePresetId | null>(() => {
+    if (!from && !to) return "all";
+    for (const preset of REPORT_DATE_PRESETS) {
+      if (preset.id === "all") continue;
+      const bounds = resolveDatePresetBounds(preset.id);
+      if (bounds.from === from && bounds.to === to) {
+        return preset.id;
+      }
+    }
+    return null;
+  }, [from, to]);
+
   const topicSuggestions = useMemo(() => {
     if (!subject) return VALIDATED_TOPICS;
     return VALIDATED_TOPICS.filter((item) => item.subject === subject);
   }, [subject]);
 
-  const visibleRows = useMemo(() => {
-    const queryText = learnerFilter.trim().toLowerCase();
-    if (!queryText) return rows;
-    return rows.filter((row) => {
-      const candidates = [row.learner, row.studentName, row.studentId, row.sessionId];
-      return candidates.some(
-        (value) =>
-          value !== undefined &&
-          value !== null &&
-          String(value).toLowerCase().includes(queryText),
-      );
-    });
-  }, [rows, learnerFilter]);
+  const visibleRows = useMemo(
+    () => rows.filter((row) => matchesReportSearch(row, learnerFilter)),
+    [rows, learnerFilter],
+  );
 
   function clearReport() {
     setRows([]);
@@ -151,11 +178,29 @@ export function SecureAdminReports() {
 
   function selectKind(nextKind: ReportKind) {
     clearReport();
+    setLearnerFilter("");
     setKind(nextKind);
   }
 
-  async function run() {
+  function applyDatePreset(preset: ReportDatePresetId) {
+    clearReport();
+    const bounds = resolveDatePresetBounds(preset);
+    setFrom(bounds.from);
+    setTo(bounds.to);
+  }
+
+  function resetAllFilters() {
+    clearReport();
+    setFrom("");
+    setTo("");
+    setSubject("");
+    setTopic("");
+    setLearnerFilter("");
+  }
+
+  async function run(identityOverride?: boolean) {
     if (reportPending.current) return;
+    const effectiveIdentity = identityOverride ?? includeIdentity;
     reportPending.current = true;
     setReportBusy(true);
     setBusyAction("preview");
@@ -170,7 +215,7 @@ export function SecureAdminReports() {
         const result = await adminQueryReport({
           kind,
           ...filters,
-          includeIdentity,
+          includeIdentity: effectiveIdentity,
           limit: 250,
           ...(cursor ? { cursor } : {}),
         });
@@ -179,6 +224,7 @@ export function SecureAdminReports() {
       } while (cursor);
       setRows(combined);
       setTotal(combined.length);
+      setPreviewPseudonymized(!effectiveIdentity);
     } catch (cause) {
       setRows([]);
       setTotal(null);
@@ -187,6 +233,15 @@ export function SecureAdminReports() {
       reportPending.current = false;
       setReportBusy(false);
       setBusyAction(null);
+    }
+  }
+
+  function handleToolbarIdentityToggle() {
+    if (reportBusy) return;
+    const nextIdentity = !includeIdentity;
+    setIncludeIdentity(nextIdentity);
+    if (total !== null) {
+      void run(nextIdentity);
     }
   }
 
@@ -225,7 +280,23 @@ export function SecureAdminReports() {
         }
         toast.success("Report CSV downloaded.");
       } else {
-        navigate("/admin/reports/print", { state: { report: result } });
+        const appliedFilters: ReportAppliedFilters = {
+          ...(from ? { from } : {}),
+          ...(to ? { to } : {}),
+          ...(subject ? { subject } : {}),
+          ...(topic.trim() ? { topic: topic.trim() } : {}),
+        };
+        navigate("/admin/reports/print", {
+          state: {
+            report: result,
+            filters: appliedFilters,
+            exportReason: reason.trim(),
+            preparedBy: {
+              name: userProfile?.displayName?.trim() || "System Administrator",
+              email: userProfile?.email?.trim() || "",
+            },
+          },
+        });
       }
     } catch (cause) {
       const message = errorMessage(cause, "Export failed.");
@@ -247,11 +318,35 @@ export function SecureAdminReports() {
     setExportModalFormat(format);
   }
 
+  const searchPlaceholder =
+    kind === "topic_performance" || kind === "misconceptions"
+      ? "Filter by topic, subject, or misconception"
+      : "Filter by student, topic, or status";
+
+  const emptyState = useMemo(() => {
+    if (total === null) {
+      return {
+        title: "Ready to preview",
+        message: "Select filters above and click Preview Report to inspect formatted metrics and rows.",
+      };
+    }
+    if (rows.length > 0) {
+      return {
+        title: "No rows match your search",
+        message: "Clear or adjust the search box above to view all previewed records.",
+      };
+    }
+    return {
+      title: "No matching records found",
+      message: "Try widening your date range or clearing the subject/topic filters.",
+    };
+  }, [total, rows.length]);
+
   return (
     <AdminShell active="reports">
       <PageTitle
         title="Reports and Exports"
-        description="Preview class performance and download reports. Student names are hidden by default for privacy."
+        description="Preview class performance and export reports. Real student names are shown by default — switch to pseudonymized IDs anytime for privacy-safe sharing."
       />
 
       {error && (
@@ -298,6 +393,29 @@ export function SecureAdminReports() {
         })}
       </section>
 
+      {activeCategory === "subject_topic" && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
+          <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
+            <BookOpen aria-hidden="true" className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+            Topic view:
+          </span>
+          <AdminFilterPill
+            active={kind === "topic_performance"}
+            onClick={() => selectKind("topic_performance")}
+            variant="muted"
+          >
+            Topic performance summary
+          </AdminFilterPill>
+          <AdminFilterPill
+            active={kind === "misconceptions"}
+            onClick={() => selectKind("misconceptions")}
+            variant="muted"
+          >
+            Common mistakes breakdown
+          </AdminFilterPill>
+        </div>
+      )}
+
       {activeCategory === "system_usage" && (
         <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
           <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
@@ -309,20 +427,92 @@ export function SecureAdminReports() {
             onClick={() => selectKind("usage")}
             variant="muted"
           >
-            Usage metrics
+            Engagement & hint usage
           </AdminFilterPill>
           <AdminFilterPill
             active={kind === "activity"}
             onClick={() => selectKind("activity")}
             variant="muted"
           >
-            Admin activity events
+            Session activity log
           </AdminFilterPill>
         </div>
       )}
 
       <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1.2fr_auto] lg:items-end">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+              <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
+              Quick range:
+            </span>
+            {REPORT_DATE_PRESETS.map((preset) => {
+              const isPresetActive = activeDatePreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={reportBusy}
+                  aria-pressed={isPresetActive}
+                  onClick={() => applyDatePreset(preset.id)}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 ${
+                    isPresetActive
+                      ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200"
+                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+            {hasActiveFilters && (
+              <button
+                type="button"
+                disabled={reportBusy}
+                onClick={resetAllFilters}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                Clear filters
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeIdentity}
+            aria-label="Show student names"
+            disabled={reportBusy}
+            onClick={handleToolbarIdentityToggle}
+            className={`inline-flex min-h-10 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 ${
+              includeIdentity
+                ? "border-indigo-200 bg-indigo-50/70 text-indigo-800 hover:bg-indigo-100/70 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-200"
+                : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            }`}
+          >
+            {includeIdentity ? (
+              <Eye aria-hidden="true" className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+            ) : (
+              <Shield aria-hidden="true" className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+            )}
+            <span>{includeIdentity ? "Real student names" : "Pseudonymized IDs"}</span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                includeIdentity ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-600"
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                  includeIdentity ? "translate-x-4.5" : "translate-x-1"
+                }`}
+              />
+            </span>
+          </button>
+        </div>
+
+        <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1.2fr_auto] lg:items-end">
           <label className="flex flex-col gap-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
             <span>From Date</span>
             <input
@@ -465,9 +655,9 @@ export function SecureAdminReports() {
             <AdminSearchInput
               value={learnerFilter}
               onChange={setLearnerFilter}
-              placeholder="Filter previewed rows by student or ID"
-              ariaLabel="Filter previewed rows by learner"
-              clearAriaLabel="Clear learner filter"
+              placeholder={searchPlaceholder}
+              ariaLabel="Filter previewed rows"
+              clearAriaLabel="Clear report filter"
               className="sm:max-w-sm"
             />
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -478,13 +668,29 @@ export function SecureAdminReports() {
         )}
       </div>
 
-      <JsonTable
+      {total !== null && visibleRows.length > 0 && (
+        <>
+          <ReportExecutiveSummary
+            kind={kind}
+            rows={visibleRows}
+            filters={{
+              ...(from ? { from } : {}),
+              ...(to ? { to } : {}),
+              ...(subject ? { subject } : {}),
+              ...(topic.trim() ? { topic: topic.trim() } : {}),
+            }}
+          />
+          <ReportSummaryStrip kind={kind} rows={visibleRows} />
+        </>
+      )}
+
+      <ReportDataTable
+        key={`${kind}-${previewPseudonymized ? "anon" : "id"}-${total ?? "empty"}`}
+        kind={kind}
         rows={visibleRows}
-        emptyMessage={
-          total !== null && rows.length > 0
-            ? "No previewed rows match the search filter."
-            : "Click Preview Report above to view results."
-        }
+        pseudonymized={previewPseudonymized}
+        emptyTitle={emptyState.title}
+        emptyMessage={emptyState.message}
       />
 
       {/* Export / Print Options Modal */}
@@ -534,7 +740,7 @@ export function SecureAdminReports() {
                 <span>
                   <span className="block">Include student names (Identity)</span>
                   <span className="mt-0.5 block text-xs font-normal text-slate-500 dark:text-slate-400">
-                    When unchecked, students appear with anonymous IDs for privacy.
+                    Uncheck to replace student names with anonymous IDs for external sharing.
                   </span>
                 </span>
               </label>
@@ -606,7 +812,24 @@ export function SecureAdminReports() {
  */
 export function SecureAdminReportPrint() {
   const location = useLocation();
-  const report = (location.state as { report?: ReportExportResponse } | null)?.report;
+  const userProfile = useAuthStore((state) => state.userProfile);
+  const state = location.state as {
+    report?: ReportExportResponse;
+    filters?: ReportAppliedFilters;
+    exportReason?: string;
+    preparedBy?: { name?: string; email?: string };
+  } | null;
+  const report = state?.report;
+  const appliedFilters = state?.filters;
+  const exportReason = state?.exportReason?.trim() || "Academic performance review";
+  const preparedByName =
+    state?.preparedBy?.name?.trim() ||
+    userProfile?.displayName?.trim() ||
+    "System Administrator";
+  const preparedByEmail =
+    state?.preparedBy?.email?.trim() ||
+    userProfile?.email?.trim() ||
+    "";
 
   if (!report || report.output !== "print") {
     return (
@@ -643,17 +866,146 @@ export function SecureAdminReportPrint() {
             Print / Save as PDF
           </button>
         </div>
-        <header className="mt-8 border-b border-slate-200 pb-5 dark:border-slate-800">
-          <h1 className="text-2xl font-bold text-slate-950 sm:text-3xl dark:text-white">
-            MINDGUIDE {report.kind.replace(/_/g, " ")} report
-          </h1>
-          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            Generated {new Date(report.generatedAt).toLocaleString()} ·{" "}
-            {report.pseudonymized ? "Pseudonymized" : "Identity included"} · {report.rows.length}{" "}
-            {report.rows.length === 1 ? "row" : "rows"}
-          </p>
+
+        <header className="report-letterhead mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 print:mt-0 print:rounded-none print:border-0 print:border-b-2 print:border-slate-900 print:p-0 print:pb-5 print:shadow-none">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <img
+                src="/mindguide-logo.png"
+                alt=""
+                aria-hidden="true"
+                className="h-12 w-12 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-1 shadow-xs"
+              />
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.12em] text-indigo-600 dark:text-indigo-400">
+                  MINDGUIDE · Academic Performance & Analytics Report
+                </p>
+                <h1 className="mt-1 text-2xl font-bold text-slate-950 sm:text-3xl dark:text-white">
+                  {formatPrintReportTitle(report.kind)}
+                </h1>
+              </div>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                report.pseudonymized
+                  ? "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  : "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+              }`}
+            >
+              {report.pseudonymized ? (
+                <Shield aria-hidden="true" className="h-3.5 w-3.5" />
+              ) : (
+                <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+              )}
+              {report.pseudonymized ? "Pseudonymized" : "Identity included"}
+            </span>
+          </div>
+
+          <dl className="mt-5 grid gap-3 border-t border-slate-200 pt-4 text-xs sm:grid-cols-2 lg:grid-cols-3 dark:border-slate-800 print:grid-cols-3">
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Reporting Period
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {formatReportingPeriod(appliedFilters?.from, appliedFilters?.to)}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Subject Scope
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {appliedFilters?.subject || "All subjects"}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Topic Scope
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {appliedFilters?.topic || "All topics"}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Prepared By
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {preparedByName}
+                {preparedByEmail && (
+                  <span className="ml-1 font-normal text-slate-500 dark:text-slate-400">
+                    ({preparedByEmail})
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Purpose
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {exportReason}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Generated
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {new Date(report.generatedAt).toLocaleString()} · {report.rows.length}{" "}
+                {report.rows.length === 1 ? "row" : "rows"}
+              </dd>
+            </div>
+          </dl>
         </header>
-        <JsonTable rows={report.rows} />
+
+        <ReportExecutiveSummary
+          kind={report.kind}
+          rows={report.rows}
+          filters={appliedFilters}
+          printable
+        />
+
+        <ReportSummaryStrip kind={report.kind} rows={report.rows} />
+
+        <ReportDataTable
+          kind={report.kind}
+          rows={report.rows}
+          pseudonymized={report.pseudonymized}
+          printable
+          emptyTitle="No rows in this report"
+          emptyMessage="The exported report matched 0 rows."
+        />
+
+        <footer className="report-signoff mt-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 print:rounded-none print:border-0 print:border-t print:border-slate-300 print:px-0 print:pt-6 print:shadow-none">
+          <div className="grid gap-8 sm:grid-cols-2 print:grid-cols-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Prepared by
+              </p>
+              <p className="mt-6 border-b border-slate-300 pb-1 text-sm font-bold text-slate-900 dark:border-slate-700 dark:text-white">
+                {preparedByName}
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                System Administrator / Faculty · {formatReportDate(report.generatedAt)}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Noted / Reviewed by
+              </p>
+              <p className="mt-6 border-b border-slate-300 pb-1 text-sm font-bold text-slate-900 dark:border-slate-700 dark:text-white">
+                &nbsp;
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Dean / Department Chair · Date: _______________
+              </p>
+            </div>
+          </div>
+          <p className="mt-6 border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            Generated by MINDGUIDE — Formative Socratic Learning Platform
+          </p>
+        </footer>
       </div>
     </AdminShell>
   );

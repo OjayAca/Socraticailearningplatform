@@ -175,26 +175,112 @@ describe("administrator reports and announcements", () => {
 
   afterEach(cleanup);
 
-  it("previews pseudonymized report rows and opens a prepared print result", async () => {
-    mocks.adminQueryReport.mockResolvedValue({ rows: [{ learner: "Learner A", completed: 3 }] });
+  it("previews identified report rows by default, supports toolbar privacy toggle, and opens print view", async () => {
+    mocks.adminQueryReport
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            learner: "Ada Lovelace",
+            sessionsCompleted: 3,
+            averageFormativeScore: 84,
+            reviewedSessions: 2,
+            returnedSessions: 0,
+            awaitingReviewSessions: 1,
+            excludedUncalibratedSessions: 3,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            learner: "Learner-1c9793ea85d5",
+            sessionsCompleted: 3,
+            averageFormativeScore: 84,
+            reviewedSessions: 2,
+            returnedSessions: 0,
+            awaitingReviewSessions: 1,
+            excludedUncalibratedSessions: 3,
+          },
+        ],
+      });
     mocks.adminExportReport.mockResolvedValue({
       output: "print",
       kind: "learning_progress",
-      rows: [{ learner: "Learner A", completed: 3 }],
+      rows: [{ learner: "Learner-1c9793ea85d5", sessionsCompleted: 3, averageFormativeScore: 84 }],
       generatedAt: 1,
       pseudonymized: true,
     });
     renderRoute(<SecureAdminReports />);
 
     fireEvent.click(screen.getByRole("button", { name: "Preview Report" }));
-    expect(await screen.findByText("Learner A")).toBeVisible();
-    expect(mocks.adminQueryReport).toHaveBeenCalledWith({ kind: "learning_progress", includeIdentity: false, limit: 250 });
+    expect(await screen.findByText("Ada Lovelace")).toBeVisible();
+    expect(screen.getAllByText("84/100").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Review Status").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("2 reviewed")).toBeVisible();
+    expect(screen.getByText("1 awaiting")).toBeVisible();
+    expect(screen.queryByText(/formal rubric calibration is pending/i)).not.toBeInTheDocument();
+    expect(mocks.adminQueryReport).toHaveBeenCalledWith({ kind: "learning_progress", includeIdentity: true, limit: 250 });
+
+    const privacySwitch = screen.getByRole("switch", { name: "Show student names" });
+    expect(privacySwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(privacySwitch);
+    expect(await screen.findByText("Learner-1c9793ea85d5")).toBeVisible();
+    expect(mocks.adminQueryReport).toHaveBeenLastCalledWith({ kind: "learning_progress", includeIdentity: false, limit: 250 });
 
     fireEvent.click(screen.getByRole("button", { name: /open print report/i }));
     expect(await screen.findByText(/Include student names \(Identity\)/i)).toBeVisible();
     expect(screen.getByText(/Reason for export \(minimum 8 characters/i)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open Print View" }));
     expect(await screen.findByText("Prepared print destination")).toBeVisible();
+  });
+
+  it("previews Topic performance summary, Executive Summary, and Common mistakes breakdown with filtering", async () => {
+    mocks.adminQueryReport
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            kind: "topic_performance",
+            subject: "Quantitative Methods",
+            topic: "Probability",
+            sessionsCompleted: 4,
+            uniqueLearners: 3,
+            averageFormativeScore: 86,
+            averageHintsUsed: 0.5,
+            independenceRate: 75,
+            masteredCount: 2,
+            developingCount: 2,
+            remediationCount: 0,
+            topMisconception: "wrong_formula",
+            misconceptionRate: 25,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          { kind: "misconceptions", subject: "Quantitative Methods", topic: "Probability", category: "wrong_formula", affectedSessions: 4 },
+          { kind: "misconceptions", subject: "Discrete Mathematics", topic: "Logic", category: "invalid_logic", affectedSessions: 2 },
+        ],
+      });
+    renderRoute(<SecureAdminReports />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Subject and Topic Performance Report/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Report" }));
+
+    expect(await screen.findByText("Executive Summary")).toBeVisible();
+    expect(screen.getAllByText("Probability").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("86/100").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("75%")).toBeVisible();
+    expect(mocks.adminQueryReport).toHaveBeenCalledWith({ kind: "topic_performance", includeIdentity: true, limit: 250 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Common mistakes breakdown" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Report" }));
+
+    expect((await screen.findAllByText("Formula Selection Error")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Logical Error")).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("Filter previewed rows"), { target: { value: "Formula Selection" } });
+    expect(screen.getAllByText("Formula Selection Error").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Logical Error")).not.toBeInTheDocument();
   });
 
   it("requires complete announcement input, confirms audit reason in modal, and reports delivery", async () => {

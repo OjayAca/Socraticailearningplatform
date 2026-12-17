@@ -788,6 +788,7 @@ export type NotificationEventType =
 
 export type ReportKind =
   | "learning_progress"
+  | "topic_performance"
   | "scorecards"
   | "misconceptions"
   | "activity"

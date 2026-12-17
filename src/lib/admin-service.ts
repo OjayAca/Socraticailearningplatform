@@ -121,16 +121,57 @@ async function readiness() {
   return { ready: approved.length > 0, expectedProblemCount: cells.length, approvedProblemCount: approved.length, cells, issues: cells.filter(cell => !cell.ready).map(cell => `${cell.topicId} / ${cell.difficulty}: no available validated question.`), generatedAt: Date.now() };
 }
 
+async function resolveMissingLearnerNames(records: Array<DocumentData & { id: string }>): Promise<void> {
+  const missingUids = [...new Set(
+    records
+      .filter((record) => {
+        const studentName = typeof record.studentName === "string" ? record.studentName.trim() : "";
+        return Boolean(record.studentId) && (!studentName || studentName === "Learner");
+      })
+      .map((record) => String(record.studentId)),
+  )];
+  if (!missingUids.length) return;
+
+  const profiles = await Promise.all(
+    missingUids.map(async (uid) => {
+      try {
+        const snapshot = await getDoc(doc(database(), "users", uid));
+        if (!snapshot.exists()) return [uid, null] as const;
+        const displayName = typeof snapshot.get("displayName") === "string" ? snapshot.get("displayName").trim() : "";
+        const email = typeof snapshot.get("email") === "string" ? snapshot.get("email").trim() : "";
+        return [uid, displayName || email || null] as const;
+      } catch {
+        return [uid, null] as const;
+      }
+    }),
+  );
+
+  const nameByUid = new Map<string, string>(
+    profiles.filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
+  );
+  for (const record of records) {
+    const studentName = typeof record.studentName === "string" ? record.studentName.trim() : "";
+    if (!studentName || studentName === "Learner") {
+      const resolved = nameByUid.get(String(record.studentId ?? ""));
+      if (resolved) record.studentName = resolved;
+    }
+  }
+}
+
 async function report(input: any) {
   if (input.from !== undefined && input.to !== undefined && input.from > input.to) throw new Error("The report start date must not follow its end date.");
   const snapshot = await getDocs(collection(database(), "sessions"));
   const eventField = ["activity", "usage"].includes(input.kind) ? "createdAt" : "submittedAt";
-  const records = snapshot.docs.map(item => ({ ...item.data(), id: item.id } as DocumentData)).filter(item =>
+  const records = snapshot.docs.map(item => ({ ...item.data(), id: item.id } as DocumentData & { id: string })).filter(item =>
     (eventField === "createdAt" || item.statsCommittedAt) && (!input.subject || item.subject === input.subject) && (!input.topic || item.topic === input.topic)
     && (input.from === undefined || millis(item[eventField]) >= input.from) && (input.to === undefined || millis(item[eventField]) <= input.to));
-  if (!input.includeIdentity) for (const record of records) {
-    record.studentId = (await contentHash(record.studentId)).slice(0, 12);
-    record.id = `Session-${(await contentHash(record.id)).slice(0, 16)}`;
+  if (input.includeIdentity) {
+    await resolveMissingLearnerNames(records);
+  } else {
+    for (const record of records) {
+      record.studentId = (await contentHash(record.studentId)).slice(0, 12);
+      record.id = `Session-${(await contentHash(record.id)).slice(0, 16)}`;
+    }
   }
   const rows = aggregateReport(records, { kind: input.kind as ReportKind, includeIdentity: Boolean(input.includeIdentity) });
   const offset = Number(input.cursor ?? 0);

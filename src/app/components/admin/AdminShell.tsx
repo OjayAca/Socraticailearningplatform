@@ -408,11 +408,11 @@ export function AdminShell({ active, children }: AdminShellProps) {
   }
 
   return (
-    <div className="app-shell flex h-dvh min-h-0 w-full overflow-hidden bg-slate-50 text-slate-950 dark:bg-[#050816] dark:text-slate-100">
+    <div className="app-shell flex h-dvh min-h-0 w-full overflow-hidden bg-slate-50 text-slate-950 dark:bg-[#050816] dark:text-slate-100 print:block print:h-auto print:overflow-visible print:bg-white">
       <aside
         id="admin-desktop-sidebar"
         aria-label="Administrator sidebar"
-        className={`hidden h-full min-h-0 shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white py-5 transition-[width,padding] duration-200 motion-reduce:transition-none dark:border-slate-800/80 dark:bg-[#0b1120] md:flex ${
+        className={`hidden h-full min-h-0 shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white py-5 transition-[width,padding] duration-200 motion-reduce:transition-none dark:border-slate-800/80 dark:bg-[#0b1120] md:flex print:hidden ${
           isSidebarCollapsed ? "w-20 px-2.5" : "w-64 px-4"
         }`}
       >
@@ -470,7 +470,7 @@ export function AdminShell({ active, children }: AdminShellProps) {
           </Banner>
         )}
 
-        <header className="z-30 flex h-16 shrink-0 items-center border-b border-slate-200 bg-white/95 px-4 backdrop-blur dark:border-slate-800/80 dark:bg-[#0b1120]/95 sm:px-6">
+        <header className="z-30 flex h-16 shrink-0 items-center border-b border-slate-200 bg-white/95 px-4 backdrop-blur dark:border-slate-800/80 dark:bg-[#0b1120]/95 sm:px-6 print:hidden">
           <div className="mr-3 md:hidden">
             <Sheet>
               <Tooltip label="Open administrator navigation">
@@ -611,7 +611,7 @@ export function AdminShell({ active, children }: AdminShellProps) {
           </Tooltip>
         </header>
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain">
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain print:overflow-visible">
           <div className="responsive-content mx-auto w-full min-w-0 max-w-7xl p-4 sm:p-6 lg:p-8">
             {children}
           </div>
