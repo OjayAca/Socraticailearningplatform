@@ -557,6 +557,148 @@ describe("administrator review safeguards", () => {
     expect(container.querySelectorAll("#admin-report-topics option").length).toBeGreaterThan(0);
   });
 
+  it("filters and exports reports for a selected student without requiring date bounds", async () => {
+    mocks.getDocs.mockResolvedValueOnce(
+      snapshot([
+        { id: "student-1", displayName: "Ada Lovelace", email: "ada@example.com", role: "student", status: "active" },
+        { id: "student-2", displayName: "Grace Hopper", email: "grace@example.com", role: "student", status: "active" },
+      ]),
+    );
+    mocks.adminQueryReport.mockResolvedValueOnce({
+      rows: [
+        {
+          kind: "scorecards",
+          sessionId: "s-1",
+          learner: "Ada Lovelace",
+          subject: "Quantitative Methods",
+          topic: "Probability",
+          score: 92,
+          accuracy: 24,
+          logicalValidity: 23,
+          methodSelection: 23,
+          explanationQuality: 22,
+          status: "reviewed",
+          submittedAt: "2026-10-05T10:00:00.000Z",
+        },
+      ],
+    });
+    mocks.adminExportReport.mockResolvedValueOnce({
+      output: "print",
+      kind: "scorecards",
+      rows: [
+        {
+          kind: "scorecards",
+          sessionId: "s-1",
+          learner: "Ada Lovelace",
+          subject: "Quantitative Methods",
+          topic: "Probability",
+          score: 92,
+          status: "reviewed",
+        },
+      ],
+      generatedAt: 1,
+      pseudonymized: false,
+    });
+
+    renderRoute(<SecureAdminReports />);
+    const studentSelect = await screen.findByLabelText("Student filter");
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Ada Lovelace" })).toBeInTheDocument(),
+    );
+
+    fireEvent.change(studentSelect, { target: { value: "student-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Critical Thinking Scorecard Report/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Report" }));
+
+    expect(await screen.findByText("Individual Critical Thinking Scorecard Summary")).toBeVisible();
+    expect(screen.getByText("Learner: Ada Lovelace")).toBeVisible();
+    expect(mocks.adminQueryReport).toHaveBeenCalledWith({
+      kind: "scorecards",
+      studentId: "student-1",
+      includeIdentity: true,
+      limit: 250,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /open print report/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Print View" }));
+    await waitFor(() =>
+      expect(mocks.adminExportReport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "scorecards",
+          studentId: "student-1",
+          includeIdentity: true,
+          output: "print",
+        }),
+      ),
+    );
+    expect(await screen.findByText("Prepared print destination")).toBeVisible();
+  });
+
+  it("auto-previews all-time student scorecards from URL query params and links from learner detail", async () => {
+    mocks.getDocs.mockResolvedValueOnce(
+      snapshot([
+        { id: "student-1", displayName: "Ada Lovelace", email: "ada@example.com", role: "student", status: "active" },
+      ]),
+    );
+    mocks.adminQueryReport.mockResolvedValueOnce({
+      rows: [
+        {
+          kind: "scorecards",
+          sessionId: "s-1",
+          learner: "Ada Lovelace",
+          subject: "Quantitative Methods",
+          topic: "Probability",
+          score: 90,
+          accuracy: 23,
+          logicalValidity: 22,
+          methodSelection: 23,
+          explanationQuality: 22,
+          status: "reviewed",
+        },
+      ],
+    });
+
+    const reportsView = renderRoute(
+      <SecureAdminReports />,
+      "/admin/reports?studentId=student-1&kind=scorecards",
+      "/admin/reports",
+    );
+
+    await waitFor(() =>
+      expect(mocks.adminQueryReport).toHaveBeenCalledWith({
+        kind: "scorecards",
+        studentId: "student-1",
+        includeIdentity: true,
+        limit: 250,
+      }),
+    );
+    expect(screen.getByLabelText("From Date")).toHaveValue("");
+    expect(screen.getByLabelText("To Date")).toHaveValue("");
+    expect(screen.getByLabelText("Student filter")).toHaveValue("student-1");
+    expect(await screen.findByText("Individual Critical Thinking Scorecard Summary")).toBeVisible();
+    reportsView.unmount();
+
+    mocks.getDoc
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({ displayName: "Ada Lovelace", email: "ada@example.com", role: "student", status: "active" }),
+      })
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({ sessionsCompleted: 2, averageCTScore: 90 }),
+      });
+    mocks.getDocs.mockResolvedValueOnce(snapshot([]));
+
+    renderRoute(
+      <SecureAdminProgressDetail />,
+      "/admin/progress/student-1",
+      "/admin/progress/:userId",
+    );
+
+    const generateLink = await screen.findByRole("link", { name: /generate report/i });
+    expect(generateLink).toHaveAttribute("href", "/admin/reports?studentId=student-1&kind=scorecards");
+  });
+
   it("triggers bulk verification sync from User Accounts overflow menu and Class Access Student Roster", async () => {
     mocks.adminSyncEmailVerification.mockResolvedValue({
       checked: 2,

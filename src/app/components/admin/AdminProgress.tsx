@@ -35,6 +35,7 @@ import {
   BrainCircuit,
   CheckCircle2,
   Clock,
+  FileText,
   Flame,
   Layers,
   TrendingUp,
@@ -964,12 +965,23 @@ export function SecureAdminProgress() {
                     <span className="font-semibold text-indigo-900 dark:text-indigo-200">
                       Showing sessions for {learnerNameById.get(selectedLearnerId) ?? selectedLearnerId}
                     </span>
-                    <Link
-                      to={`/admin/progress/${selectedLearnerId}`}
-                      className="font-bold text-indigo-600 hover:underline dark:text-indigo-400"
-                    >
-                      Open learner detail
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Link
+                        to={`/admin/reports?studentId=${encodeURIComponent(selectedLearnerId)}&kind=scorecards`}
+                        state={{
+                          studentName: learnerNameById.get(selectedLearnerId) ?? selectedLearnerId,
+                        }}
+                        className="font-bold text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        Generate report
+                      </Link>
+                      <Link
+                        to={`/admin/progress/${selectedLearnerId}`}
+                        className="font-bold text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        Open learner detail
+                      </Link>
+                    </div>
                   </div>
                 )}
 
@@ -1288,13 +1300,23 @@ export function SecureAdminProgressDetail() {
           title={profile.displayName ?? "Learner"}
           description={`${completedCount} completed · ${averageCTScore}/100 average`}
           actions={
-            profile.status ? (
-              <span
-                className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(profile.status)}`}
+            <div className="flex flex-wrap items-center gap-2">
+              {profile.status && (
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${statusBadgeClass(profile.status)}`}
+                >
+                  {profile.status}
+                </span>
+              )}
+              <Link
+                to={`/admin/reports?studentId=${encodeURIComponent(userId)}&kind=scorecards`}
+                state={{ studentName: profile.displayName || profile.email || "Learner" }}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
-                {profile.status}
-              </span>
-            ) : undefined
+                <FileText aria-hidden="true" className="h-3.5 w-3.5" />
+                <span>Generate Report</span>
+              </Link>
+            </div>
           }
         />
       </div>

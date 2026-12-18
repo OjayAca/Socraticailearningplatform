@@ -356,4 +356,94 @@ describe("actual administrator service with in-memory Firestore", () => {
     await invoke("adminDeleteContent", { collection: "topics", id: "applied-linear-algebra-eigenvalues", reason });
     expect(memory.records.has("topics/applied-linear-algebra-eigenvalues")).toBe(false);
   });
+  it("queries and exports student-scoped reports across all dates without leaking identity when pseudonymized", async () => {
+    memory.records.set("users/student-a", { role: "student", status: "active", displayName: "Ada Lovelace" });
+    memory.records.set("users/student-b", { role: "student", status: "active", displayName: "Grace Hopper" });
+    memory.records.set("sessions/a1", {
+      studentId: "student-a",
+      studentName: "Ada Lovelace",
+      subject: "Quantitative Methods",
+      topic: "Probability",
+      status: "reviewed",
+      submittedAt: 100,
+      statsCommittedAt: 100,
+      scorecard: { total: 92, criteria: { accuracy: { score: 24 }, logicalValidity: { score: 23 }, methodSelection: { score: 23 }, explanationQuality: { score: 22 } } },
+      adaptiveRecommendation: { masteryStatus: "Mastered" },
+      diagnosisSummary: ["none"],
+    });
+    memory.records.set("sessions/b1", {
+      studentId: "student-b",
+      studentName: "Grace Hopper",
+      subject: "Discrete Mathematics",
+      topic: "Logic",
+      status: "submitted",
+      submittedAt: 200,
+      statsCommittedAt: 200,
+      scorecard: { total: 74, criteria: { accuracy: { score: 18 }, logicalValidity: { score: 19 }, methodSelection: { score: 18 }, explanationQuality: { score: 19 } } },
+      adaptiveRecommendation: { masteryStatus: "Developing" },
+      diagnosisSummary: ["invalid_logic"],
+    });
+
+    const scorecards = await invoke("adminQueryReport", {
+      kind: "scorecards",
+      studentId: "student-a",
+      includeIdentity: true,
+    });
+    expect(scorecards.rows).toHaveLength(1);
+    expect(scorecards.rows[0]).toMatchObject({
+      learner: "Ada Lovelace",
+      subject: "Quantitative Methods",
+      topic: "Probability",
+      score: 92,
+    });
+
+    const topics = await invoke("adminQueryReport", {
+      kind: "topic_performance",
+      studentId: "student-a",
+      includeIdentity: true,
+    });
+    expect(topics.rows).toHaveLength(1);
+    expect(topics.rows[0]).toMatchObject({
+      subject: "Quantitative Methods",
+      topic: "Probability",
+      sessionsCompleted: 1,
+      uniqueLearners: 1,
+    });
+
+    const progress = await invoke("adminQueryReport", {
+      kind: "learning_progress",
+      studentId: "student-a",
+      includeIdentity: true,
+    });
+    expect(progress.rows).toHaveLength(1);
+    expect(progress.rows[0]).toMatchObject({
+      learner: "Ada Lovelace",
+      sessionsCompleted: 1,
+      averageFormativeScore: 92,
+    });
+
+    const exported = await invoke("adminExportReport", {
+      kind: "scorecards",
+      studentId: "student-a",
+      output: "csv",
+      exportReason: reason,
+      includeIdentity: false,
+    });
+    expect(exported.rows).toHaveLength(1);
+    expect(exported.filename).toBe("mindguide-scorecards-student.csv");
+    expect(exported.csv).not.toContain("student-a");
+    expect(exported.csv).not.toContain("Ada Lovelace");
+    expect(exported.csv).not.toContain("Grace Hopper");
+    expect(audits()).toHaveLength(1);
+    expect(audits()[0][1]).toMatchObject({
+      action: "adminExportReport",
+      target: "scorecards:student:student-a",
+      reason,
+    });
+  });
+  it("rejects invalid studentId values in report queries", async () => {
+    await expect(
+      invoke("adminQueryReport", { kind: "scorecards", studentId: "bad/id" }),
+    ).rejects.toThrow("Invalid student identifier");
+  });
 });

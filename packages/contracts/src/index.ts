@@ -799,6 +799,7 @@ export interface ReportQueryRequest {
   kind: ReportKind;
   subject?: Subject;
   topic?: string;
+  studentId?: string;
   from?: number;
   to?: number;
   includeIdentity?: boolean;

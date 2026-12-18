@@ -237,6 +237,13 @@ const reportQuerySchema = z.object({
   ]),
   subject: subject.optional(),
   topic: z.string().trim().max(160).optional(),
+  studentId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .refine((id) => !id.includes("/"), "Invalid student identifier.")
+    .optional(),
   from: z.number().int().nonnegative().optional(),
   to: z.number().int().positive().optional(),
   includeIdentity: z.boolean().default(false),

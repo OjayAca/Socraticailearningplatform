@@ -1,13 +1,20 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { Link, useLocation, useNavigate } from "react-router";
+import { collection, getDocs, query, where } from "firebase/firestore";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { VALIDATED_SUBJECTS, VALIDATED_TOPICS } from "@/data/validated-curriculum";
+import { db } from "@/lib/firebase";
 import { adminExportReport, adminQueryReport } from "@/lib/secure-api";
 import { useAuthStore } from "@/stores/auth-store";
-import type { ReportExportResponse, ReportKind, Subject } from "@mindguide/contracts";
+import type {
+  ReportExportResponse,
+  ReportKind,
+  ReportQueryRequest,
+  Subject,
+} from "@mindguide/contracts";
 import {
   Activity,
   BarChart3,
@@ -43,6 +50,7 @@ import {
   formatPrintReportTitle,
   formatReportDate,
   formatReportingPeriod,
+  formatStudentScopeLabel,
   matchesReportSearch,
   REPORT_DATE_PRESETS,
   resolveDatePresetBounds,
@@ -104,6 +112,57 @@ const REPORT_CATEGORIES: ReadonlyArray<ReportCategoryConfig> = [
   },
 ];
 
+interface ReportStudentOption {
+  readonly id: string;
+  readonly displayName: string;
+  readonly email: string;
+}
+
+const VALID_REPORT_KINDS = new Set<ReportKind>([
+  "learning_progress",
+  "topic_performance",
+  "scorecards",
+  "misconceptions",
+  "activity",
+  "usage",
+]);
+
+function isReportKind(value: string | null): value is ReportKind {
+  return value !== null && VALID_REPORT_KINDS.has(value as ReportKind);
+}
+
+function formatStudentOptionLabel(
+  option: ReportStudentOption,
+  duplicateDisplayNames: ReadonlySet<string>,
+): string {
+  const name = option.displayName.trim();
+  const email = option.email.trim();
+  if (name) {
+    if (duplicateDisplayNames.has(name.toLowerCase()) && email) {
+      return `${name} (${email})`;
+    }
+    return name;
+  }
+  return email || option.id;
+}
+
+async function fetchAllReportRows(
+  queryInput: Omit<ReportQueryRequest, "cursor" | "limit">,
+): Promise<Record<string, unknown>[]> {
+  const combined: Record<string, unknown>[] = [];
+  let cursor: string | undefined;
+  do {
+    const result = await adminQueryReport({
+      ...queryInput,
+      limit: 250,
+      ...(cursor ? { cursor } : {}),
+    });
+    combined.push(...result.rows);
+    cursor = result.nextCursor ?? undefined;
+  } while (cursor);
+  return combined;
+}
+
 function categoryForKind(kind: ReportKind): ReportCategoryId {
   return (
     REPORT_CATEGORIES.find((category) => category.kinds.includes(kind))?.id ??
@@ -114,18 +173,33 @@ function categoryForKind(kind: ReportKind): ReportCategoryId {
 /**
  * Administrator report builder organized into four report categories,
  * supporting Manila date bounds, quick presets, toolbar student-name privacy toggle,
- * subject/topic/row filtering, KPI summaries, formatted preview, CSV download, and print export.
+ * student/subject/topic/row filtering, KPI summaries, formatted preview, CSV download, and print export.
  */
 export function SecureAdminReports() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const userProfile = useAuthStore((state) => state.userProfile);
+  const initialStudentId = searchParams.get("studentId")?.trim() ?? "";
+  const routeKindParam = searchParams.get("kind");
+  const initialKind: ReportKind = isReportKind(routeKindParam)
+    ? routeKindParam
+    : initialStudentId
+      ? "scorecards"
+      : "learning_progress";
+  const routeState = location.state as { studentName?: unknown } | null;
+  const routeStudentName =
+    typeof routeState?.studentName === "string" ? routeState.studentName.trim() : "";
+
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState<string>("");
   const [topic, setTopic] = useState("");
+  const [studentId, setStudentId] = useState(initialStudentId);
+  const [studentOptions, setStudentOptions] = useState<ReportStudentOption[]>([]);
   const [learnerFilter, setLearnerFilter] = useState("");
   const [total, setTotal] = useState<number | null>(null);
-  const [kind, setKind] = useState<ReportKind>("learning_progress");
+  const [kind, setKind] = useState<ReportKind>(initialKind);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
   const [includeIdentity, setIncludeIdentity] = useState(true);
   const [previewPseudonymized, setPreviewPseudonymized] = useState(false);
@@ -136,17 +210,110 @@ export function SecureAdminReports() {
   const [reportBusy, setReportBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<"preview" | "csv" | "print" | null>(null);
   const reportPending = useRef(false);
+  const autoPreviewedStudentRef = useRef(false);
 
   const activeCategory = categoryForKind(kind);
+
+  useEffect(() => {
+    if (!db) return;
+    let active = true;
+    Promise.resolve(getDocs(query(collection(db, "users"), where("role", "==", "student"))))
+      .then((snapshot) => {
+        if (!active || !snapshot?.docs) return;
+        const nextOptions: ReportStudentOption[] = snapshot.docs.map((item) => {
+          const data =
+            typeof item.data === "function" ? (item.data() as Record<string, unknown>) : {};
+          return {
+            id: item.id,
+            displayName: typeof data.displayName === "string" ? data.displayName.trim() : "",
+            email: typeof data.email === "string" ? data.email.trim() : "",
+          };
+        });
+        nextOptions.sort((left, right) => {
+          const leftLabel = (left.displayName || left.email || left.id).toLowerCase();
+          const rightLabel = (right.displayName || right.email || right.id).toLowerCase();
+          return leftLabel.localeCompare(rightLabel);
+        });
+        setStudentOptions(nextOptions);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialStudentId || autoPreviewedStudentRef.current) return;
+    let cancelled = false;
+    void Promise.resolve().then(async () => {
+      if (cancelled || autoPreviewedStudentRef.current || reportPending.current) return;
+      autoPreviewedStudentRef.current = true;
+      reportPending.current = true;
+      setReportBusy(true);
+      setBusyAction("preview");
+      setError(null);
+      try {
+        const combined = await fetchAllReportRows({
+          kind: initialKind,
+          studentId: initialStudentId,
+          includeIdentity: true,
+        });
+        if (cancelled) return;
+        setRows(combined);
+        setTotal(combined.length);
+        setPreviewPseudonymized(false);
+      } catch (cause) {
+        if (cancelled) return;
+        setRows([]);
+        setTotal(null);
+        setError(errorMessage(cause, "Report failed."));
+      } finally {
+        reportPending.current = false;
+        if (!cancelled) {
+          setReportBusy(false);
+          setBusyAction(null);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialKind, initialStudentId]);
 
   const filters = {
     ...(from ? { from: Date.parse(`${from}T00:00:00+08:00`) } : {}),
     ...(to ? { to: Date.parse(`${to}T23:59:59.999+08:00`) } : {}),
     ...(subject ? { subject: subject as Subject } : {}),
     ...(topic.trim() ? { topic: topic.trim() } : {}),
+    ...(studentId ? { studentId } : {}),
   };
 
-  const hasActiveFilters = Boolean(from || to || subject || topic.trim());
+  const hasActiveFilters = Boolean(from || to || subject || topic.trim() || studentId);
+
+  const duplicateStudentNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const option of studentOptions) {
+      const key = option.displayName.trim().toLowerCase();
+      if (!key) continue;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return new Set(
+      [...counts.entries()].filter(([, count]) => count > 1).map(([key]) => key),
+    );
+  }, [studentOptions]);
+
+  const studentLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const option of studentOptions) {
+      map.set(option.id, formatStudentOptionLabel(option, duplicateStudentNames));
+    }
+    return map;
+  }, [studentOptions, duplicateStudentNames]);
+
+  const selectedStudentLabel = useMemo(() => {
+    if (!studentId) return "";
+    return studentLabelById.get(studentId) || routeStudentName || "Selected student";
+  }, [studentId, studentLabelById, routeStudentName]);
 
   const activeDatePreset = useMemo<ReportDatePresetId | null>(() => {
     if (!from && !to) return "all";
@@ -170,6 +337,25 @@ export function SecureAdminReports() {
     [rows, learnerFilter],
   );
 
+  const previewSummaryFilters = useMemo<ReportAppliedFilters>(() => {
+    const base: ReportAppliedFilters = {
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      ...(subject ? { subject } : {}),
+      ...(topic.trim() ? { topic: topic.trim() } : {}),
+    };
+    if (!studentId) return base;
+    const firstLearner =
+      typeof visibleRows[0]?.learner === "string" ? visibleRows[0].learner : undefined;
+    return {
+      ...base,
+      studentId,
+      studentName: previewPseudonymized
+        ? firstLearner || "Selected student (pseudonymized)"
+        : selectedStudentLabel,
+    };
+  }, [from, to, subject, topic, studentId, previewPseudonymized, visibleRows, selectedStudentLabel]);
+
   function clearReport() {
     setRows([]);
     setTotal(null);
@@ -189,13 +375,35 @@ export function SecureAdminReports() {
     setTo(bounds.to);
   }
 
+  function handleStudentChange(nextStudentId: string) {
+    clearReport();
+    setStudentId(nextStudentId);
+    if (searchParams.has("studentId") || searchParams.has("kind")) {
+      const nextParams = new URLSearchParams(searchParams);
+      if (nextStudentId) {
+        nextParams.set("studentId", nextStudentId);
+      } else {
+        nextParams.delete("studentId");
+        nextParams.delete("kind");
+      }
+      setSearchParams(nextParams, { replace: true });
+    }
+  }
+
   function resetAllFilters() {
     clearReport();
     setFrom("");
     setTo("");
     setSubject("");
     setTopic("");
+    setStudentId("");
     setLearnerFilter("");
+    if (searchParams.has("studentId") || searchParams.has("kind")) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("studentId");
+      nextParams.delete("kind");
+      setSearchParams(nextParams, { replace: true });
+    }
   }
 
   async function run(identityOverride?: boolean) {
@@ -209,19 +417,11 @@ export function SecureAdminReports() {
       if (from && to && from > to) {
         throw new Error("The report start date must not follow its end date.");
       }
-      const combined: Record<string, unknown>[] = [];
-      let cursor: string | undefined;
-      do {
-        const result = await adminQueryReport({
-          kind,
-          ...filters,
-          includeIdentity: effectiveIdentity,
-          limit: 250,
-          ...(cursor ? { cursor } : {}),
-        });
-        combined.push(...result.rows);
-        cursor = result.nextCursor ?? undefined;
-      } while (cursor);
+      const combined = await fetchAllReportRows({
+        kind,
+        ...filters,
+        includeIdentity: effectiveIdentity,
+      });
       setRows(combined);
       setTotal(combined.length);
       setPreviewPseudonymized(!effectiveIdentity);
@@ -285,6 +485,10 @@ export function SecureAdminReports() {
           ...(to ? { to } : {}),
           ...(subject ? { subject } : {}),
           ...(topic.trim() ? { topic: topic.trim() } : {}),
+          ...(studentId ? { studentId } : {}),
+          ...(studentId && includeIdentity && selectedStudentLabel
+            ? { studentName: selectedStudentLabel }
+            : {}),
         };
         navigate("/admin/reports/print", {
           state: {
@@ -512,7 +716,7 @@ export function SecureAdminReports() {
           </button>
         </div>
 
-        <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1.2fr_auto] lg:items-end">
+        <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1.1fr_1.2fr_auto] lg:items-end">
           <label className="flex flex-col gap-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
             <span>From Date</span>
             <input
@@ -559,6 +763,27 @@ export function SecureAdminReports() {
               {VALIDATED_SUBJECTS.map((item) => (
                 <option key={item.id} value={item.name}>
                   {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <span>Student</span>
+            <select
+              disabled={reportBusy}
+              aria-label="Student filter"
+              value={studentId}
+              onChange={(event) => handleStudentChange(event.target.value)}
+              className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-950 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="">All students</option>
+              {studentId && !studentLabelById.has(studentId) && (
+                <option value={studentId}>{routeStudentName || studentId}</option>
+              )}
+              {studentOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {formatStudentOptionLabel(option, duplicateStudentNames)}
                 </option>
               ))}
             </select>
@@ -673,12 +898,7 @@ export function SecureAdminReports() {
           <ReportExecutiveSummary
             kind={kind}
             rows={visibleRows}
-            filters={{
-              ...(from ? { from } : {}),
-              ...(to ? { to } : {}),
-              ...(subject ? { subject } : {}),
-              ...(topic.trim() ? { topic: topic.trim() } : {}),
-            }}
+            filters={previewSummaryFilters}
           />
           <ReportSummaryStrip kind={kind} rows={visibleRows} />
         </>
@@ -847,6 +1067,17 @@ export function SecureAdminReportPrint() {
     );
   }
 
+  const firstRowLearner =
+    typeof report.rows[0]?.learner === "string" ? report.rows[0].learner : undefined;
+  const studentScopeLabel = formatStudentScopeLabel(
+    appliedFilters,
+    report.pseudonymized,
+    firstRowLearner,
+  );
+  const summaryFilters = appliedFilters?.studentId
+    ? { ...appliedFilters, studentName: studentScopeLabel }
+    : appliedFilters;
+
   return (
     <AdminShell active="reports">
       <div className="print-report">
@@ -912,6 +1143,14 @@ export function SecureAdminReportPrint() {
             </div>
             <div>
               <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Student Scope
+              </dt>
+              <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {studentScopeLabel}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Subject Scope
               </dt>
               <dd className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
@@ -962,7 +1201,7 @@ export function SecureAdminReportPrint() {
         <ReportExecutiveSummary
           kind={report.kind}
           rows={report.rows}
-          filters={appliedFilters}
+          filters={summaryFilters}
           printable
         />
 

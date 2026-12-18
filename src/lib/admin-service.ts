@@ -160,11 +160,18 @@ async function resolveMissingLearnerNames(records: Array<DocumentData & { id: st
 
 async function report(input: any) {
   if (input.from !== undefined && input.to !== undefined && input.from > input.to) throw new Error("The report start date must not follow its end date.");
-  const snapshot = await getDocs(collection(database(), "sessions"));
+  const sessionsSource = input.studentId
+    ? query(collection(database(), "sessions"), where("studentId", "==", input.studentId))
+    : collection(database(), "sessions");
+  const snapshot = await getDocs(sessionsSource);
   const eventField = ["activity", "usage"].includes(input.kind) ? "createdAt" : "submittedAt";
   const records = snapshot.docs.map(item => ({ ...item.data(), id: item.id } as DocumentData & { id: string })).filter(item =>
-    (eventField === "createdAt" || item.statsCommittedAt) && (!input.subject || item.subject === input.subject) && (!input.topic || item.topic === input.topic)
-    && (input.from === undefined || millis(item[eventField]) >= input.from) && (input.to === undefined || millis(item[eventField]) <= input.to));
+    (eventField === "createdAt" || item.statsCommittedAt)
+    && (!input.studentId || item.studentId === input.studentId)
+    && (!input.subject || item.subject === input.subject)
+    && (!input.topic || item.topic === input.topic)
+    && (input.from === undefined || millis(item[eventField]) >= input.from)
+    && (input.to === undefined || millis(item[eventField]) <= input.to));
   if (input.includeIdentity) {
     await resolveMissingLearnerNames(records);
   } else {
@@ -193,8 +200,10 @@ export async function adminOperation(name: string, input: any): Promise<any> {
     if (!input.exportReason?.trim()) throw new Error("Record the reason for this export.");
     // One immutable browser snapshot per export avoids inconsistent pages while learners submit.
     const result = await report({ ...input, cursor: undefined, limit: Number.MAX_SAFE_INTEGER });
-    await audit(name, input.kind, input.exportReason);
-    return input.output === "csv" ? { ...result, output: "csv", csv: toCsv(result.rows, reportHeaders(input.kind)), filename: `mindguide-${input.kind}.csv` } : { ...result, output: "print" };
+    const auditTarget = input.studentId ? `${input.kind}:student:${input.studentId}` : input.kind;
+    await audit(name, auditTarget, input.exportReason);
+    const filename = `mindguide-${input.kind}${input.studentId ? "-student" : ""}.csv`;
+    return input.output === "csv" ? { ...result, output: "csv", csv: toCsv(result.rows, reportHeaders(input.kind)), filename } : { ...result, output: "print" };
   }
   if (name === "adminDeleteUser") throw new Error(consoleMessage);
   if (name === "adminManageUser") {

@@ -43,6 +43,8 @@ export interface ReportAppliedFilters {
   readonly to?: string;
   readonly subject?: string;
   readonly topic?: string;
+  readonly studentId?: string;
+  readonly studentName?: string;
 }
 
 /** Auto-generated executive summary content displayed above report metrics. */
@@ -163,6 +165,31 @@ export function formatReportingPeriod(from?: string, to?: string): string {
   if (from) return `From ${formatBound(from)}`;
   if (to) return `Through ${formatBound(to)}`;
   return "All recorded dates";
+}
+
+/**
+ * Formats the student scope label for report headers and print letterheads, ensuring
+ * real student names are never disclosed when a report is pseudonymized.
+ *
+ * @param filters - Applied report filters carrying optional student scope.
+ * @param pseudonymized - Whether identity disclosure is disabled for the report.
+ * @param fallbackLearnerLabel - Optional pseudonymized learner label from report rows.
+ * @returns Human-readable student scope string.
+ */
+export function formatStudentScopeLabel(
+  filters?: ReportAppliedFilters,
+  pseudonymized = false,
+  fallbackLearnerLabel?: string,
+): string {
+  if (!filters?.studentId) {
+    return "All students";
+  }
+  if (pseudonymized) {
+    const trimmedFallback = fallbackLearnerLabel?.trim();
+    return trimmedFallback || "Selected student (pseudonymized)";
+  }
+  const trimmedName = filters.studentName?.trim();
+  return trimmedName || "Selected student";
 }
 
 /**
@@ -697,6 +724,9 @@ export function buildReportExecutiveSummary(
   const scopeLabel = [filters?.subject, filters?.topic].filter(Boolean).join(" · ") || "All subjects & topics";
   const periodClause =
     periodLabel === "All recorded dates" ? "across all recorded dates" : `for ${periodLabel}`;
+  const hasStudentFilter = Boolean(filters?.studentId);
+  const studentLabel = filters?.studentName?.trim() || "the selected learner";
+  const studentHighlight = hasStudentFilter ? `Learner: ${studentLabel}` : null;
 
   if (kind === "learning_progress") {
     const learnerCount = rows.length;
@@ -716,7 +746,9 @@ export function buildReportExecutiveSummary(
     const returned = rows.reduce((sum, r) => sum + (finiteNumber(r.returnedSessions) ?? 0), 0);
 
     const scoreSentence = overallAvg
-      ? `The cohort achieved a mean formative Critical Thinking score of ${overallAvg}/100 across ${avgScores.length} scored ${avgScores.length === 1 ? "learner" : "learners"}.`
+      ? hasStudentFilter
+        ? `${studentLabel} achieved a mean formative Critical Thinking score of ${overallAvg}/100.`
+        : `The cohort achieved a mean formative Critical Thinking score of ${overallAvg}/100 across ${avgScores.length} scored ${avgScores.length === 1 ? "learner" : "learners"}.`
       : "Formative rubric scores are not yet recorded for these sessions.";
 
     const reviewSentence =
@@ -724,10 +756,15 @@ export function buildReportExecutiveSummary(
         ? ` Out of ${completedTotal} completed ${completedTotal === 1 ? "session" : "sessions"}, ${reviewed} ${reviewed === 1 ? "has" : "have"} been reviewed by an instructor and ${awaiting} ${awaiting === 1 ? "remains" : "remain"} awaiting review.`
         : "";
 
+    const subjectCountClause = hasStudentFilter
+      ? `${studentLabel} completing ${completedTotal} ${completedTotal === 1 ? "session" : "sessions"}`
+      : `${learnerCount} ${learnerCount === 1 ? "learner" : "learners"} completing ${completedTotal} ${completedTotal === 1 ? "session" : "sessions"}`;
+
     return {
-      headline: "Cohort Performance Overview",
-      narrative: `This summary covers ${learnerCount} ${learnerCount === 1 ? "learner" : "learners"} completing ${completedTotal} ${completedTotal === 1 ? "session" : "sessions"} ${periodClause} (${scopeLabel}). ${scoreSentence}${reviewSentence}`,
+      headline: hasStudentFilter ? "Individual Learner Performance Overview" : "Cohort Performance Overview",
+      narrative: `This summary covers ${subjectCountClause} ${periodClause} (${scopeLabel}). ${scoreSentence}${reviewSentence}`,
       highlights: [
+        ...(studentHighlight ? [studentHighlight] : []),
         `Scope: ${scopeLabel}`,
         overallAvg ? `Mean Formative Score: ${overallAvg}/100` : "Scores: Pending",
         reviewed + awaiting + returned > 0
@@ -780,10 +817,15 @@ export function buildReportExecutiveSummary(
           ? ` ${String(lowestTopic.topic)} recorded an average formative score of ${formatReportScore(lowestTopic.averageFormativeScore)}/100.`
           : "";
 
+    const learnerActor = hasStudentFilter ? studentLabel : "students";
+
     return {
-      headline: "Subject & Topic Attainment Summary",
-      narrative: `Across ${rows.length} evaluated ${rows.length === 1 ? "topic" : "topics"} (${sessionsTotal} completed ${sessionsTotal === 1 ? "session" : "sessions"}) ${periodClause}, students achieved ${overallAvg ? `an overall weighted score of ${overallAvg}/100` : "recorded topic completions"} with ${avgIndep}% independent completion.${comparisonSentence}`,
+      headline: hasStudentFilter
+        ? "Individual Topic Attainment Summary"
+        : "Subject & Topic Attainment Summary",
+      narrative: `Across ${rows.length} evaluated ${rows.length === 1 ? "topic" : "topics"} (${sessionsTotal} completed ${sessionsTotal === 1 ? "session" : "sessions"}) ${periodClause}, ${learnerActor} achieved ${overallAvg ? `an overall weighted score of ${overallAvg}/100` : "recorded topic completions"} with ${avgIndep}% independent completion.${comparisonSentence}`,
       highlights: [
+        ...(studentHighlight ? [studentHighlight] : []),
         `Topics Evaluated: ${rows.length}`,
         overallAvg ? `Weighted Avg: ${overallAvg}/100` : `Sessions: ${sessionsTotal}`,
         `Independent Completion: ${avgIndep}%`,
@@ -801,11 +843,15 @@ export function buildReportExecutiveSummary(
     )[0];
     const topLabel = topRow ? formatMisconceptionLabel(topRow.category) : "None";
     const topTopic = topRow && typeof topRow.topic === "string" ? topRow.topic : "multiple topics";
+    const scopeClause = hasStudentFilter ? ` for ${studentLabel}` : "";
 
     return {
-      headline: "Confirmed Misconceptions Summary",
-      narrative: `This breakdown identifies ${rows.length} distinct topic-level misconception ${rows.length === 1 ? "pattern" : "patterns"} totaling ${affectedTotal} affected ${affectedTotal === 1 ? "session" : "sessions"} ${periodClause}. The most frequent barrier is ${topLabel} in ${topTopic} (${finiteNumber(topRow?.affectedSessions) ?? 0} sessions), signaling a priority area for guided review.`,
+      headline: hasStudentFilter
+        ? "Individual Misconceptions Summary"
+        : "Confirmed Misconceptions Summary",
+      narrative: `This breakdown identifies ${rows.length} distinct topic-level misconception ${rows.length === 1 ? "pattern" : "patterns"}${scopeClause} totaling ${affectedTotal} affected ${affectedTotal === 1 ? "session" : "sessions"} ${periodClause}. The most frequent barrier is ${topLabel} in ${topTopic} (${finiteNumber(topRow?.affectedSessions) ?? 0} sessions), signaling a priority area for guided review.`,
       highlights: [
+        ...(studentHighlight ? [studentHighlight] : []),
         `Distinct Patterns: ${rows.length}`,
         `Affected Sessions: ${affectedTotal}`,
         `Top Barrier: ${topLabel}`,
@@ -834,15 +880,21 @@ export function buildReportExecutiveSummary(
     const strongest = [...avgs].sort((a, b) => b.avg - a.avg)[0];
     const weakest = [...avgs].sort((a, b) => a.avg - b.avg)[0];
 
+    const performerSubject = hasStudentFilter ? studentLabel : "Learners";
     const criteriaSentence =
       strongest && weakest
-        ? ` Learners performed strongest in ${strongest.label} (${formatReportScore(strongest.avg)}/25) and showed the most room for growth in ${weakest.label} (${formatReportScore(weakest.avg)}/25).`
+        ? ` ${performerSubject} performed strongest in ${strongest.label} (${formatReportScore(strongest.avg)}/25) and showed the most room for growth in ${weakest.label} (${formatReportScore(weakest.avg)}/25).`
         : "";
 
+    const scopeClause = hasStudentFilter ? ` for ${studentLabel}` : "";
+
     return {
-      headline: "Critical Thinking Rubric Summary",
-      narrative: `This scorecard report evaluates ${rows.length} ${rows.length === 1 ? "session" : "sessions"} ${periodClause}${avgTotal ? ` with an overall average score of ${avgTotal}/100` : ""}.${criteriaSentence}`,
+      headline: hasStudentFilter
+        ? "Individual Critical Thinking Scorecard Summary"
+        : "Critical Thinking Rubric Summary",
+      narrative: `This scorecard report evaluates ${rows.length} ${rows.length === 1 ? "session" : "sessions"}${scopeClause} ${periodClause}${avgTotal ? ` with an overall average score of ${avgTotal}/100` : ""}.${criteriaSentence}`,
       highlights: [
+        ...(studentHighlight ? [studentHighlight] : []),
         `Scored Sessions: ${rows.length}`,
         strongest ? `Strongest: ${strongest.label} (${formatReportScore(strongest.avg)}/25)` : "Rubric: 4 criteria",
         weakest ? `Focus Area: ${weakest.label} (${formatReportScore(weakest.avg)}/25)` : `Scope: ${scopeLabel}`,
@@ -855,11 +907,15 @@ export function buildReportExecutiveSummary(
     const totalHints = rows.reduce((sum, r) => sum + (finiteNumber(r.supportRequests) ?? 0), 0);
     const followUps = rows.filter((r) => Boolean(r.assistedFollowUp)).length;
     const avgHints = formatReportScore(totalHints / rows.length);
+    const learnerActor = hasStudentFilter ? studentLabel : "students";
 
     return {
-      headline: "Platform Engagement & Support Summary",
-      narrative: `Across ${rows.length} recorded ${rows.length === 1 ? "session" : "sessions"} ${periodClause}, students submitted ${totalResponses} reasoning ${totalResponses === 1 ? "response" : "responses"} and requested ${totalHints} guided ${totalHints === 1 ? "hint" : "hints"} (averaging ${avgHints} hints per session). ${followUps} ${followUps === 1 ? "session represents" : "sessions represent"} an instructor-assigned follow-up.`,
+      headline: hasStudentFilter
+        ? "Individual Engagement & Support Summary"
+        : "Platform Engagement & Support Summary",
+      narrative: `Across ${rows.length} recorded ${rows.length === 1 ? "session" : "sessions"} ${periodClause}, ${learnerActor} submitted ${totalResponses} reasoning ${totalResponses === 1 ? "response" : "responses"} and requested ${totalHints} guided ${totalHints === 1 ? "hint" : "hints"} (averaging ${avgHints} hints per session). ${followUps} ${followUps === 1 ? "session represents" : "sessions represent"} an instructor-assigned follow-up.`,
       highlights: [
+        ...(studentHighlight ? [studentHighlight] : []),
         `Sessions: ${rows.length}`,
         `Total Responses: ${totalResponses}`,
         `Avg Hints / Session: ${avgHints}`,
@@ -877,11 +933,17 @@ export function buildReportExecutiveSummary(
     ["abandoned", "expired"].includes(String(r.status ?? "")),
   ).length;
   const completionPct = Math.round((submittedOrReviewed / rows.length) * 100);
+  const activitySubject = hasStudentFilter
+    ? `Session activity for ${studentLabel}`
+    : "Platform activity";
 
   return {
-    headline: "Session Lifecycle & Activity Summary",
-    narrative: `Platform activity ${periodClause} includes ${rows.length} ${rows.length === 1 ? "session" : "sessions"}: ${submittedOrReviewed} completed or reviewed (${completionPct}%), ${inProgress} currently in progress, and ${endedEarly} ended early or expired.`,
+    headline: hasStudentFilter
+      ? "Individual Session Lifecycle & Activity Summary"
+      : "Session Lifecycle & Activity Summary",
+    narrative: `${activitySubject} ${periodClause} includes ${rows.length} ${rows.length === 1 ? "session" : "sessions"}: ${submittedOrReviewed} completed or reviewed (${completionPct}%), ${inProgress} currently in progress, and ${endedEarly} ended early or expired.`,
     highlights: [
+      ...(studentHighlight ? [studentHighlight] : []),
       `Completion Rate: ${completionPct}%`,
       `Active / In Progress: ${inProgress}`,
       `Ended Early / Expired: ${endedEarly}`,
