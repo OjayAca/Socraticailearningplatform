@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { getDashboardPath, useAuthStore } from "@/stores/auth-store";
-import { MindGuideLogo } from "../MindGuideLogo";
+import { MindGuideLogo } from "../shared/MindGuideLogo";
 import { Alert } from "../ui/alert";
 
 const EMAIL_PATTERN = /^\S+@\S+\.\S+$/;

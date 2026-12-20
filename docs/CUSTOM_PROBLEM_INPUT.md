@@ -4,7 +4,7 @@ Updated for free-form natural-language intake (`revise` branch, 2026-11-28). Use
 
 ## Two-tier hybrid intake flow
 
-1. **Mode-first, no formatting required in the UI (`SecureTaskStart.tsx`)**:
+1. **Mode-first, no formatting required in the UI (`src/app/components/student/SecureTaskStart.tsx`)**:
    - Students first choose **Prepared Problem** (Subject → Topic) or **Own Problem** (straight to problem input).
    - In **Own Problem**, there are no subject selection buttons—the backend automatically detects the subject and topic across all enabled topics, and students can type, paste, or enter LaTeX-only equations (minimum 4 combined characters, maximum 2000) without placeholder text.
    - Optional LaTeX notation (`MathInput`) no longer requires a `[math]` placeholder; when `[math]` is omitted, `combineProblemText()` joins the text and LaTeX cleanly while preserving `[math]` substitution when provided.
@@ -95,45 +95,4 @@ The deterministic validator establishes only bounded mathematical validity. AI p
 
 No new environment variables are required. Keep the existing .env Firebase project and AI_ENABLED setting unchanged. Unit/component tests use isolated in-memory fixtures and require no live AI or database writes. No demo/emulator setup is needed. A real interactive AI session remains unavailable until separately authorized rollout readiness and genuine approvals are satisfied.
 
-Feature coverage is in tests/unit/verified-problems.test.ts, tests/unit/ai-learning.test.ts and tests/component/task-start-p1.test.tsx. Existing secure-session, math-input, authentication, prepared-problem, ownership, reasoning-gate and reveal tests are retained. Run npm run typecheck, npm run lint, npm run test -- --maxWorkers=2, npm run build, and npm run scan:bundle. See the task report for actual command outcomes; live end-to-end validation remains pending.
-
-### Verification results after follow-up acceptance review (2026-10-17)
-
-- `npm run typecheck`: passed.
-- `npm run lint`: passed.
-- `npm run test -- --maxWorkers=2`: 400 passed, 0 failed, 0 skipped across 41 files. No tests were disabled or removed.
-- Focused native-route acceptance and service run: 70 passed, 0 failed, 0 skipped.
-- `npm run build`: succeeded. The metadataBase warning remains (see below).
-- `npm run scan:bundle`: passed, 47 assets checked against 12 forbidden markers and 357 private strings.
-- `npm run test:e2e -- tests/e2e/public.spec.ts tests/e2e/hydration.spec.ts --workers=2`: 9 passed, 0 failed, 0 skipped against the local production server. These cover public navigation, desktop/mobile route protection, theme behavior and hydration, not authenticated custom sessions.
-- No live authentication, production Firebase rules, Gemini, deployment, or AI activation check was performed. AI-enabled settings and approval records used by tests are isolated in-memory fixtures, never application configuration or Firebase data.
-
-The originally suggested `src/lib/learning/client.ts` does not exist in this checkout. The active browser call chain is `src/lib/secure-api.ts` through `src/lib/ai-client.ts` to `app/api/learning/route.ts` and `server/services/LearningService.ts`.
-
-### Previous failures and targeted fixes
-
-The history test still mocked `getDocs`, but `useLearnerSessions` subscribes with `onSnapshot` through the shared authenticated view cache. Its mock now emits snapshots and returns an unsubscribe function. Assertions verify initial destinations, real-time transition from learning to submitted review, removal of old records, subscription reuse across route remounts, and disposal through `clearViews` (the auth-change cleanup path). The production real-time behavior was preserved.
-
-The notification test required navigation to await a read-state write. `NotificationContent` deliberately navigates immediately; the store's existing optimistic-update tests verify immediate state, deduplication and rollback on failure. The component test now holds that write pending and verifies the destination is already visible, then resolves it. A second test rejects the pending write after navigation and verifies the error toast without undoing navigation. No delay or production notification change was introduced.
-
-Review also found that a new valid custom problem could silently resume a different active assignment in the same topic. The learning service now compares problem mode, original text, notation and difficulty before reusing an active session. Different work returns 409 with instructions to finish or abandon the active session. Identical confirmed work still resumes, preserving the single-active-assignment and request recovery protections.
-
-### Acceptance coverage and boundaries
-
-`tests/component/custom-problem-integration.test.tsx` renders the actual task-start and MathInput components, calls the real secure API and AI HTTP client, and passes serialized requests through the real Next POST route and LearningService. Only external authentication, catalog/consent reads, Firestore storage and Gemini generation are replaced. The HTTP adapter is in-process; no external network call occurs. `tests/helpers/memory-learning-store.ts` shares the existing version-checked in-memory store with the service tests.
-
-Its ten scenarios cover function evaluation, function notation, sample variance, combinations, wrong topic, unsupported derivative, malformed expression, changed confirmation, wrong learner computation with corrective guidance, and prepared assignment. Assertions check server-private reference values, no session writes on invalid input, transition to the existing session route, unreleased solutions, and progression/correction in the existing reasoning workflow. Existing service and session-component tests continue to cover ownership, admission, consent, request replay, quota, scorecard evidence, reveal prevention and history.
-
-This is automated integration acceptance, not a claim that the complete authenticated browser-to-Firebase-to-Gemini workflow passed. The destination in the integration harness is a route marker, and subsequent reasoning is submitted through the real client; the full session UI has separate component coverage. Fake tutor outputs cannot establish real-model teaching quality or universal leak resistance.
-
-### metadataBase investigation
-
-`app/layout.tsx` uses the relative Open Graph image `/mindguide-logo.png`. The installed Next.js metadata guide explains that metadataBase supplies its absolute origin. The current application has no public site-origin setting in its environment or deployment configuration. The existing Firebase project/auth domain does not establish where the migrated Node backend will be hosted; README explicitly notes that static Firebase Hosting cannot run it.
-
-No production domain was invented, and layout/deployment settings were left unchanged. The warning remains: the build defaults to localhost:3000 (local preview uses localhost:4173). Before public deployment/sharing, the operator must establish the actual HTTPS application origin and configure root metadataBase from that deployment setting. This affects social-preview URLs, not custom mathematical validation.
-
-### Manual live acceptance still required
-
-After separate authorization and genuine readiness verification, use the existing Firebase project and an active learner with pilot admission and acknowledgement of the current Gemini privacy notice. The selected real catalog subjects/topics must be approved and enabled for the pilot; prepared tests also require genuine reviewed problem/reference records. The backend needs valid server credentials, verified provider quotas, and separately authorized AI activation. None of those prerequisites were fabricated or changed here.
-
-In a browser: enter function text and notation, statistics and counting examples; verify wrong-topic/unsupported/malformed feedback; start valid work; explain understanding and method; submit an incorrect computation and inspect corrective guidance; complete verification/interpretation and confirm that solution release and scoring occur only after required gates. Then verify saved history, ownership isolation, notification navigation and delayed-write failure behavior. Repeat prepared-problem practice and inspect history after completion. The existing live-auth Playwright tests require MINDGUIDE_E2E_STUDENT_EMAIL/PASSWORD (and admin counterparts for administrator checks); these do not by themselves cover full live custom-problem acceptance.
+Feature coverage is in `tests/unit/verified-problems.test.ts`, `tests/unit/problem-intake.test.ts`, `tests/unit/problem-extractor.test.ts`, `tests/unit/ai-learning.test.ts`, `tests/component/task-start-p1.test.tsx`, `tests/component/task-start-media.test.tsx`, and `tests/component/custom-problem-integration.test.tsx`. Existing secure-session, math-input, authentication, prepared-problem, ownership, reasoning-gate and reveal tests are retained. Run `npm run check` (`typecheck`, `lint`, `test`, `build`, and `scan:bundle`) to verify changes locally. The active browser call chain is `src/lib/secure-api.ts` through `src/lib/ai-client.ts` to `app/api/learning/route.ts` and `server/services/LearningService.ts`.

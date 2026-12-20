@@ -2,7 +2,7 @@ import { clearViews } from "@/lib/view-cache";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import { SecureStudentDashboard } from "@/app/components/SecureStudent";
+import { SecureStudentDashboard } from "@/app/components/student/SecureStudent";
 
 const mocks = vi.hoisted(() => ({
   onSnapshot: vi.fn(),

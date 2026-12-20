@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { REASONING_PHASES } from "@mindguide/contracts";
-import { SecureStudentHistory, SecureStudentReview } from "@/app/components/SecureStudent";
+import { SecureStudentHistory, SecureStudentReview } from "@/app/components/student/SecureStudent";
 
 const mocks = vi.hoisted(() => ({
   getDoc: vi.fn(),
@@ -38,11 +38,11 @@ vi.mock("@/stores/auth-store", () => ({
     selector({ firebaseUser: { uid: "student-1" } }),
 }));
 
-vi.mock("@/app/components/StudentShell", () => ({
+vi.mock("@/app/components/student/StudentShell", () => ({
   StudentShell: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
 }));
 
-vi.mock("@/app/components/ScorecardDetails", () => ({
+vi.mock("@/app/components/session/ScorecardDetails", () => ({
   ScorecardDetails: ({ scorecard }: { scorecard: { total: number } }) => <p>Scorecard {scorecard.total}</p>,
 }));
 

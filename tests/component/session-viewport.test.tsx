@@ -1,6 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SessionViewport } from "@/app/components/SessionViewport";
+import { SessionViewport } from "@/app/components/session/SessionViewport";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 

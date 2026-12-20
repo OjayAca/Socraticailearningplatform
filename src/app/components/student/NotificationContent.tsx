@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Alert } from "../ui/alert";
-import { NotificationList } from "../NotificationList";
+import { NotificationList } from "../notifications/NotificationList";
 import { useNotificationStore } from "@/stores/notification-store";
 
 export function NotificationContent() {

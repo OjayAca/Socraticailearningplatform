@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { FormattedMathText } from "@/app/components/MathText";
-import { TutorMessageBubble } from "@/app/components/TutorMessageBubble";
+import { FormattedMathText } from "@/app/components/shared/MathText";
+import { TutorMessageBubble } from "@/app/components/session/TutorMessageBubble";
 import { formatStudentMessageText } from "@/lib/learning/student-message-format";
 
 afterEach(cleanup);

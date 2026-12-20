@@ -55,6 +55,23 @@ server/
   tutor-dialogue.ts            Condition-based justification, equivalence & stage hints
   services/LearningService.ts  Existing learning workflow
 src/                          Existing interface and browser Firebase services
+  app/components/
+    admin/                    Admin console, review, privacy settings & content collections
+    auth/                     Login, signup, and email verification views
+    landing/                  Landing page and interactive Socratic workbench
+    notifications/            Notification drawer, inbox list, and error banner
+    session/                  Guided learning session, tutor bubbles, media capture & scorecards
+    shared/                   MathInput, MathText, HelpDialog, ProtectedRoute, avatars & logo
+    student/                  Student dashboard, history, profile, settings & task start
+    ui/                       Base UI primitives (alert, banner, confirm dialog, sheet, tooltip)
+    visuals/                  Interactive math diagrams and visualizations
+  data/                       Validated curriculum definitions
+  lib/                        Browser Firebase, API clients, and shared learning logic
+  stores/                     Zustand auth and notification stores
+scripts/
+  data/                       Approved question banks and approval receipt JSONs
+  lib/                        Active staging and operator authentication helpers
+docs/                         Living documentation (data dictionary, custom input, notifications)
 packages/contracts/           Shared types and workflow ordering
 ```
 
@@ -70,6 +87,8 @@ All nine learning mutations, activity checks and verified-problem previews remai
 6. **Critical Thinking Scorecard**: Uses Structured Rubric Classification + Deterministic Score Calculation (`structured-rubric-v3`). Gemini classifies observable rubric indicators (`full` / `partial` / `none`) grounded in saved learner `evidenceIds`, and `computeDeterministicScorecard` deterministically computes each `0–25` criterion score from those indicators, `checkMath`, corrective cycles, and hint support tiers, plus deterministic `nextPracticeRecommendation` guidance.
 
 See [MINDGUIDE v6 Data Dictionary](docs/MINDGUIDE_V6_DATA_DICTIONARY.md) for the complete schema specification.
+
+See [Custom Problem Input](docs/CUSTOM_PROBLEM_INPUT.md) for the hybrid two-tier natural-language intake pipeline.
 
 See [UI Notification Guidelines](docs/UI_NOTIFICATIONS.md) for when to use toasts, inline alerts, banners and confirmation dialogs.
 
@@ -96,5 +115,3 @@ npm run test:rules -- --deployed
 ```
 
 The rules tests use Firebase's hosted rules simulator and do not create database records. They check that active learners can read their own conversations while other learners, signed-out users, and suspended users cannot.
-
-See [migration details and acceptance checks](docs/NEXT_BACKEND_MIGRATION.md). Older deployment/audit documents are historical evidence and must not be used to redeploy the retired architecture.

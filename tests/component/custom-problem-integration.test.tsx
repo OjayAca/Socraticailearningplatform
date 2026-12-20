@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { SecureTaskStart } from '@/app/components/SecureTaskStart';
-import { SecureSession } from '@/app/components/SecureSession';
+import { SecureTaskStart } from '@/app/components/student/SecureTaskStart';
+import { SecureSession } from '@/app/components/session/SecureSession';
 import { clearViews } from '@/lib/view-cache';
 import { VALIDATED_SUBJECTS, VALIDATED_TOPICS } from '@/data/validated-curriculum';
 import type { Env } from '../../server/platform';
@@ -24,7 +24,7 @@ vi.mock('@/stores/auth-store', () => {
   const state={firebaseUser:{uid:'alice'},userProfile:{displayName:'Learner'}};
   return {useAuthStore:(select?:(value:typeof state)=>unknown)=>select ? select(state) : state};
 });
-vi.mock('@/app/components/StudentShell', () => ({StudentShell:({children}:{children:React.ReactNode})=><>{children}</>}));
+vi.mock('@/app/components/student/StudentShell', () => ({StudentShell:({children}:{children:React.ReactNode})=><>{children}</>}));
 // Only catalog/consent reads are stubbed. Preview/start/response use the real browser client.
 vi.mock('@/lib/secure-api', async original => ({
   ...await original<typeof import('@/lib/secure-api')>(),

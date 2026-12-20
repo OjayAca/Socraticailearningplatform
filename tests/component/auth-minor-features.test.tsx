@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { Login } from "@/app/components/auth/Login";
 import { SignUp } from "@/app/components/auth/SignUp";
 import { VerifyEmail } from "@/app/components/auth/VerifyEmail";
-import { ProtectedRoute } from "@/app/components/ProtectedRoute";
+import { ProtectedRoute } from "@/app/components/shared/ProtectedRoute";
 
 const mocks = vi.hoisted(() => ({
   signIn: vi.fn(),

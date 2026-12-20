@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LandingPage } from "@/app/components/LandingPage";
+import { LandingPage } from "@/app/components/landing/LandingPage";
 import { InteractiveWorkbench } from "@/app/components/landing/InteractiveWorkbench";
 import {
   EditorialBenefitsSection,

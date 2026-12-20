@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 import type { TutorVisual, TutorVisualPart } from "@mindguide/contracts";
-import { FormattedMathText, MathText } from "../MathText";
+import { FormattedMathText, MathText } from "../shared/MathText";
 import { ConceptMapVisual } from "./ConceptMapVisual";
 import { DistributionPlotVisual } from "./DistributionPlotVisual";
 import { FunctionGraphVisual } from "./FunctionGraphVisual";

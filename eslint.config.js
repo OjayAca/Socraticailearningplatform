@@ -11,7 +11,6 @@ export default tseslint.config(
       "dist/**",
       ".next/**",
       "next-env.d.ts",
-      "functions/lib/**",
       "migration-backups/**",
       ".local-backups/**",
       "node_modules/**",

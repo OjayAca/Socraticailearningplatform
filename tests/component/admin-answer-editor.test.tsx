@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { AnswerSpecificationEditor } from "@/app/components/AnswerSpecificationEditor";
+import { AnswerSpecificationEditor } from "@/app/components/admin/AnswerSpecificationEditor";
 
 function Editor() {
   const [value, setValue] = useState<Record<string, any>>();

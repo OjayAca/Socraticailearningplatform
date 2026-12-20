@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MathInput } from "@/app/components/MathInput";
-import { ProblemStatementText } from "@/app/components/MathText";
+import { MathInput } from "@/app/components/shared/MathInput";
+import { ProblemStatementText } from "@/app/components/shared/MathText";
 
 vi.mock("mathlive", () => ({}));
 afterEach(() => {

@@ -15,7 +15,7 @@ const records = await prepareQuestionBank(JSON.parse(raw));
 const sourceFileHash = createHash('sha256').update(raw).digest('hex');
 const approvedExpansion = process.argv.includes('--approved-expansion');
 if (process.argv.includes('--apply') && !approvedExpansion) {
-  const expansion = JSON.parse(await readFile('docs/question-bank-expansion/MINDGUIDE_84_Question_Expansion.json', 'utf8'));
+  const expansion = JSON.parse(await readFile('scripts/data/MINDGUIDE_84_Question_Expansion.json', 'utf8'));
   const draftIds = new Set(expansion.problems.map((p: {problem_id:string}) => p.problem_id));
   if (records.some(r => draftIds.has(r.id))) throw new Error('Expansion IDs require the staging-only draft importer.');
 }

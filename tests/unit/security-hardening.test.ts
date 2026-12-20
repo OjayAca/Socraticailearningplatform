@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { educationalContext, exposesAnswer, type Turn } from "../../server/gemini";
 import { diagnoseArithmetic } from "../../server/mathematical-diagnosis";
-import { MathInput } from "../../src/app/components/MathInput";
+import { MathInput } from "../../src/app/components/shared/MathInput";
 import { normalizeMathResponse } from "../../src/lib/learning/math";
 import { toCsv } from "../../src/lib/learning/reporting";
 import { validateOperation } from "../../src/lib/learning/validation";

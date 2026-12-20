@@ -10,7 +10,6 @@ import {
   AdminPagination,
   AdminSearchInput,
   AdminTabs,
-  JsonTable,
   PageTitle,
 } from "@/app/components/admin/admin-shared";
 import {
@@ -223,7 +222,7 @@ describe("AdminShell", () => {
 describe("admin-shared helpers", () => {
   afterEach(cleanup);
 
-  it("renders PageTitle, JsonTable, AdminSearchInput, AdminTabs, and AdminPagination", () => {
+  it("renders PageTitle, AdminSearchInput, AdminTabs, and AdminPagination", () => {
     const onSearch = vi.fn();
     const onTab = vi.fn();
     const onPage = vi.fn();
@@ -245,13 +244,11 @@ describe("admin-shared helpers", () => {
             { id: "active", label: "Active" },
           ]}
         />
-        <JsonTable rows={[{ learner: "Ada", score: 95 }]} />
         <AdminPagination page={2} pageSize={10} totalItems={25} onPageChange={onPage} />
       </MemoryRouter>,
     );
 
     expect(screen.getByRole("heading", { name: "Analytics" })).toBeVisible();
-    expect(screen.getByText("Ada")).toBeVisible();
     expect(screen.getByText("Page 2 of 3")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
@@ -297,7 +294,7 @@ describe("admin-shared helpers", () => {
     });
   });
 
-  it("renders nowrap table headers in JsonTable and prevents duplicate in-flight Sign Out clicks", async () => {
+  it("prevents duplicate in-flight Sign Out clicks", async () => {
     let resolveSignOut!: () => void;
     mocks.signOut.mockImplementationOnce(
       () =>
@@ -313,7 +310,7 @@ describe("admin-shared helpers", () => {
             path="/admin/dashboard"
             element={
               <AdminShell active="dashboard">
-                <JsonTable rows={[{ studentName: "Ada", averageScore: 95 }]} />
+                <p>Dashboard body</p>
               </AdminShell>
             }
           />
@@ -321,8 +318,6 @@ describe("admin-shared helpers", () => {
         </Routes>
       </MemoryRouter>,
     );
-
-    expect(screen.getByRole("columnheader", { name: /studentName/i })).toHaveClass("whitespace-nowrap");
 
     const sidebar = screen.getByRole("complementary", { name: "Administrator sidebar" });
     const signOutBtn = within(sidebar).getByRole("button", { name: "Sign Out" });

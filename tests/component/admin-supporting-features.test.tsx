@@ -12,7 +12,7 @@ import {
   SecureAdminReview,
   SecureAdminSettings,
   SecureAdminUsers,
-} from "@/app/components/SecureAdmin";
+} from "@/app/components/admin/SecureAdmin";
 
 const mocks = vi.hoisted(() => ({
   getCountFromServer: vi.fn(),
@@ -66,11 +66,6 @@ vi.mock("@/stores/auth-store", () => ({
     selector({ signOut: mocks.signOut }),
 }));
 
-vi.mock("@/app/components/ManagedContentEditor", () => ({
-  CONTENT_COLLECTIONS: ["problems", "topics", "system_settings"],
-  ManagedContentEditor: ({ collectionName }: { collectionName: string }) => <p>Editor {collectionName}</p>,
-}));
-
 vi.mock("@/app/components/student/NotificationContent", () => ({
   NotificationContent: () => <p>Notification feed</p>,
 }));
@@ -79,7 +74,7 @@ vi.mock("@/app/components/student/ProfileContent", () => ({
   ProfileContent: () => <p>Administrator profile</p>,
 }));
 
-vi.mock("@/app/components/ScorecardDetails", () => ({
+vi.mock("@/app/components/session/ScorecardDetails", () => ({
   ScorecardDetails: ({ scorecard }: { scorecard: { total: number } }) => <p>Scorecard {scorecard.total}</p>,
 }));
 

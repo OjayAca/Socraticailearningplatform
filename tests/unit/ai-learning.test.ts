@@ -966,7 +966,7 @@ describe("Mathematics and adaptation",()=>{
   ])("assigns $question through session start after $decision", async ({ score, current, decision, next, question }) => {
     const topicId = "quantitative-methods-descriptive-statistics";
     const source = await readFile("scripts/data/E_MINDGUIDE_Problem_Bank.json");
-    const approval = JSON.parse(await readFile("docs/QUESTION_BANK_APPROVAL_2026-10-25.json", "utf8"));
+    const approval = JSON.parse(await readFile("scripts/data/QUESTION_BANK_APPROVAL_2026-10-25.json", "utf8"));
     const sourceHash = createHash("sha256").update(source).digest("hex");
     expect(sourceHash).toBe(approval.sourceFileHash);
     const records = (await prepareQuestionBank(JSON.parse(source.toString()))).filter(r => r.problem.topicId === topicId);

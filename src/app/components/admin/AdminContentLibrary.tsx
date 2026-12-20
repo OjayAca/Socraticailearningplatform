@@ -26,8 +26,8 @@ import { VALIDATED_SUBJECTS, VALIDATED_TOPICS } from "@/data/validated-curriculu
 import { db } from "@/lib/firebase";
 import { displayContentCollectionLabel, displayPhaseLabel } from "@/lib/learning/display-labels";
 import { adminArchiveContent, adminCatalogReadiness, adminDeleteContent, adminUpsertContent } from "@/lib/secure-api";
-import { CONTENT_COLLECTIONS, type ContentCollection } from "../ManagedContentEditor";
-import { MathText } from "../MathText";
+import { CONTENT_COLLECTIONS, type ContentCollection } from "./content-collections";
+import { MathText } from "../shared/MathText";
 import { Alert } from "../ui/alert";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { ListRowSkeleton } from "../ui/skeleton";

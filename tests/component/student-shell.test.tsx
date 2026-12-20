@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { StudentShell } from "@/app/components/StudentShell";
+import { StudentShell } from "@/app/components/student/StudentShell";
 
 const mocks = vi.hoisted(() => ({
   resolvedTheme: "dark" as "light" | "dark",

@@ -1,5 +1,5 @@
 /**
- * Frontend and migration types still used by the secure MINDGUIDE application.
+ * Frontend domain and user preference types for the MINDGUIDE application.
  */
 
 import type { Timestamp } from "firebase/firestore";
@@ -134,36 +134,10 @@ export interface UserStats {
 }
 
 import { SUBJECT_TOPICS } from "../data/validated-curriculum";
-export { SUBJECT_TOPICS };
 
 type Subject = keyof typeof SUBJECT_TOPICS;
-export type Topic = (typeof SUBJECT_TOPICS)[Subject][number];
-export type MindGuideDifficulty = "Basic" | "Intermediate" | "Advanced";
-
-interface MindGuideSocraticPrompts {
-  problem_understanding: string;
-  method_selection: string;
-  formula_theorem_justification: string;
-  guided_computation_or_reasoning: string;
-  error_diagnosis: string;
-  progressive_unlock: string;
-  scorecard: string;
-}
-
-export interface MindGuideProblem {
-  id: string;
-  subject: Subject;
-  topic: Topic;
-  difficulty: MindGuideDifficulty;
-  problemText: string;
-  expectedConcepts: string[];
-  requiredFormula?: string;
-  requiredTheorem?: string;
-  socraticPrompts: MindGuideSocraticPrompts;
-  solutionSteps: string[];
-  finalAnswer: string;
-  interpretation: string;
-}
+type Topic = (typeof SUBJECT_TOPICS)[Subject][number];
+type MindGuideDifficulty = "Basic" | "Intermediate" | "Advanced";
 
 type NotificationDocumentId =
   `${NotificationEventType}__${string}__${string}`;

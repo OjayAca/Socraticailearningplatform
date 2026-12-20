@@ -16,9 +16,9 @@ import {
   useParams,
 } from "react-router";
 import { ArrowLeft, SearchX } from "lucide-react";
-import { ProtectedRoute } from "./components/ProtectedRoute";
-import { NotificationErrorBanner } from "./components/NotificationErrorBanner";
-import { OfflineBanner } from "./components/OfflineBanner";
+import { ProtectedRoute } from "./components/shared/ProtectedRoute";
+import { NotificationErrorBanner } from "./components/notifications/NotificationErrorBanner";
+import { OfflineBanner } from "./components/shared/OfflineBanner";
 
 /**
  * Base layout — provides a full-height container for all routes.
@@ -79,7 +79,7 @@ export const router = createBrowserRouter([
       {
         index: true,
         lazy: async () => ({
-          Component: (await import("./components/LandingPage")).LandingPage,
+          Component: (await import("./components/landing/LandingPage")).LandingPage,
         }),
       },
       {
@@ -107,37 +107,37 @@ export const router = createBrowserRouter([
         children: [
           {
             path: "student/dashboard",
-            lazy: async () => ({ Component: (await import("./components/SecureStudent")).SecureStudentDashboard }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureStudent")).SecureStudentDashboard }),
           },
           {
             path: "student/profile",
-            lazy: async () => ({ Component: (await import("./components/SecureStudent")).SecureStudentProfile }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureStudent")).SecureStudentProfile }),
           },
           {
             path: "student/settings",
-            lazy: async () => ({ Component: (await import("./components/SecureStudent")).SecureStudentSettings }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureStudent")).SecureStudentSettings }),
           },
           {
             path: "student/history",
-            lazy: async () => ({ Component: (await import("./components/SecureStudent")).SecureStudentHistory }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureStudent")).SecureStudentHistory }),
           },
           {
             path: "student/notifications",
-            lazy: async () => ({ Component: (await import("./components/SecureStudent")).SecureStudentNotifications }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureStudent")).SecureStudentNotifications }),
           },
           {
             path: "student/task",
-            lazy: async () => ({ Component: (await import("./components/SecureTaskStart")).SecureTaskStart }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureTaskStart")).SecureTaskStart }),
           },
           {
             path: "student/review/:sessionId",
-            lazy: async () => ({ Component: (await import("./components/SecureStudent")).SecureStudentReview }),
+            lazy: async () => ({ Component: (await import("./components/student/SecureStudent")).SecureStudentReview }),
           },
           {
             path: "session/:sessionId",
             children: [
               { index: true, Component: SessionIndexRedirect },
-              { path: "learn", lazy: async () => ({ Component: (await import("./components/SecureSession")).SecureSession }) },
+              { path: "learn", lazy: async () => ({ Component: (await import("./components/session/SecureSession")).SecureSession }) },
               { path: "trigger", Component: LegacySessionStepRedirect },
               { path: "questioning", Component: LegacySessionStepRedirect },
               { path: "hints", Component: LegacySessionStepRedirect },
@@ -163,23 +163,23 @@ export const router = createBrowserRouter([
       {
         element: <ProtectedRoute requiredRole="admin" />,
         children: [
-          { path: "admin/dashboard", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminDashboard }) },
-          { path: "admin/users", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminUsers }) },
-          { path: "admin/progress", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminProgress }) },
-          { path: "admin/progress/:userId", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminProgressDetail }) },
+          { path: "admin/dashboard", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminDashboard }) },
+          { path: "admin/users", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminUsers }) },
+          { path: "admin/progress", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminProgress }) },
+          { path: "admin/progress/:userId", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminProgressDetail }) },
           { path: "admin/content", element: <Navigate to="/admin/content/problems" replace /> },
-          { path: "admin/content/:collection", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminContent }) },
-          { path: "admin/content/:collection/new", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminContentEditor }) },
-          { path: "admin/content/:collection/edit/:recordId", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminContentEditor }) },
-          { path: "admin/reports", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminReports }) },
-          { path: "admin/reports/print", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminReportPrint }) },
-          { path: "admin/logs", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminLogs }) },
-          { path: "admin/settings", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminSettings }) },
-          { path: "admin/maintenance", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminMaintenance }) },
-          { path: "admin/review/:sessionId", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminReview }) },
-          { path: "admin/profile", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminProfile }) },
+          { path: "admin/content/:collection", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminContent }) },
+          { path: "admin/content/:collection/new", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminContentEditor }) },
+          { path: "admin/content/:collection/edit/:recordId", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminContentEditor }) },
+          { path: "admin/reports", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminReports }) },
+          { path: "admin/reports/print", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminReportPrint }) },
+          { path: "admin/logs", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminLogs }) },
+          { path: "admin/settings", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminSettings }) },
+          { path: "admin/maintenance", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminMaintenance }) },
+          { path: "admin/review/:sessionId", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminReview }) },
+          { path: "admin/profile", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminProfile }) },
           { path: "admin/submissions", element: <Navigate to="/admin/dashboard" replace /> },
-          { path: "admin/notifications", lazy: async () => ({ Component: (await import("./components/SecureAdmin")).SecureAdminNotifications }) },
+          { path: "admin/notifications", lazy: async () => ({ Component: (await import("./components/admin/SecureAdmin")).SecureAdminNotifications }) },
           { path: "admin/review", element: <Navigate to="/admin/dashboard" replace /> },
           { path: "teacher/dashboard", element: <Navigate to="/admin/dashboard" replace /> },
           { path: "teacher/profile", element: <Navigate to="/admin/profile" replace /> },

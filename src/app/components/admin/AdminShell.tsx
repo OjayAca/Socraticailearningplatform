@@ -24,10 +24,10 @@ import {
 import { useTheme } from "next-themes";
 import { Link, useNavigate } from "react-router";
 import { useAuthStore } from "@/stores/auth-store";
-import { HelpDialog } from "../HelpDialog";
-import { MindGuideLogo } from "../MindGuideLogo";
-import { NotificationDrawer } from "../NotificationDrawer";
-import { UserAvatarBadge } from "../UserAvatarBadge";
+import { HelpDialog } from "../shared/HelpDialog";
+import { MindGuideLogo } from "../shared/MindGuideLogo";
+import { NotificationDrawer } from "../notifications/NotificationDrawer";
+import { UserAvatarBadge } from "../shared/UserAvatarBadge";
 import { Banner } from "../ui/banner";
 import {
   Sheet,

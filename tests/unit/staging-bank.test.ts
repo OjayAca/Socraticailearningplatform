@@ -94,7 +94,7 @@ it("keeps all 84 invisible until the final commit; rejects collisions and resume
   try {
     db.projectId="socratic-ai-a7765";
     db.put("system_settings/pilot",{state:"open",enabledTopicIds:[...new Set(plan.records.map(r=>r.problem.topicId))]});
-    const evidence=JSON.parse(await readFile("docs/question-bank-expansion/approved-integration-2026-11-02/approval.json","utf8"));
+    const evidence=JSON.parse(await readFile("scripts/data/QUESTION_BANK_EXPANSION_APPROVAL_2026-11-02.json","utf8"));
     const records=plan.records.map(r=>({...r,problem:{...r.problem,importSource:"MINDGUIDE_84_Question_Expansion"}}));
     const expected=await questionBankDocuments(records,sourceHash,evidence);
     const opts={db:db as unknown as Firestore,projectId:db.projectId,records,sourceFileHash:sourceHash,expected,evidence,apply:false,verify:false,backup:false};

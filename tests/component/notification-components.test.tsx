@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Alert } from "@/app/components/ui/alert";
 import { Banner } from "@/app/components/ui/banner";
 import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
-import { OfflineBanner } from "@/app/components/OfflineBanner";
+import { OfflineBanner } from "@/app/components/shared/OfflineBanner";
 
 afterEach(cleanup);
 

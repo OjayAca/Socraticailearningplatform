@@ -44,7 +44,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
-import { ScorecardDetails } from "../ScorecardDetails";
+import { ScorecardDetails } from "../session/ScorecardDetails";
 import { Alert } from "../ui/alert";
 import { ListRowSkeleton } from "../ui/skeleton";
 import { AdminShell } from "./AdminShell";

@@ -17,7 +17,7 @@ import {
   isAdminRole,
   useAuthStore,
 } from "@/stores/auth-store";
-import { MindGuideLogo } from "../MindGuideLogo";
+import { MindGuideLogo } from "../shared/MindGuideLogo";
 import { Alert } from "../ui/alert";
 
 const REMEMBERED_EMAIL_STORAGE_KEY = "mindguide.rememberedEmail";

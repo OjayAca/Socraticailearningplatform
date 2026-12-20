@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { SecureAdminReportPrint } from "@/app/components/SecureAdmin";
+import { SecureAdminReportPrint } from "@/app/components/admin/SecureAdmin";
 
 vi.mock("@/lib/firebase", () => ({ db: {} }));
 vi.mock("@/stores/auth-store", () => ({ useAuthStore: (selector: (state: Record<string, unknown>) => unknown) => selector({ signOut: vi.fn() }) }));

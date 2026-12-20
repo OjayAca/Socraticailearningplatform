@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MathInput } from "@/app/components/MathInput";
+import { MathInput } from "@/app/components/shared/MathInput";
 import { Alert } from "@/app/components/ui/alert";
 import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 

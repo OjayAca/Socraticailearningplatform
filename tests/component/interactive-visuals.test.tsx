@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TutorVisual } from "@mindguide/contracts";
-import { TutorMessageBubble } from "@/app/components/TutorMessageBubble";
+import { TutorMessageBubble } from "@/app/components/session/TutorMessageBubble";
 
 afterEach(cleanup);
 

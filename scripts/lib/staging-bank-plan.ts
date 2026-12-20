@@ -11,9 +11,9 @@ async function readBank(path:string, hash:string) {
   return prepareQuestionBank(JSON.parse(raw.toString()));
 }
 export async function stagingPlan() {
-  const records = await readBank("docs/question-bank-expansion/MINDGUIDE_84_Question_Expansion.json",sourceHash);
+  const records = await readBank("scripts/data/MINDGUIDE_84_Question_Expansion.json",sourceHash);
   const originals = await readBank("scripts/data/E_MINDGUIDE_Problem_Bank.json",originalHash);
-  const approval = JSON.parse(await readFile("docs/QUESTION_BANK_APPROVAL_2026-10-25.json","utf8"));
+  const approval = JSON.parse(await readFile("scripts/data/QUESTION_BANK_APPROVAL_2026-10-25.json","utf8"));
   if (approval.sourceFileHash !== originalHash) throw new Error("Original bank evidence mismatch.");
   const baseline = await questionBankDocuments(originals,originalHash,approval);
   const entries = await questionBankDocuments(records,sourceHash);

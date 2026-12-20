@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { SecureSession } from "@/app/components/SecureSession";
+import { SecureSession } from "@/app/components/session/SecureSession";
 
 const mocks = vi.hoisted(() => ({
   firebaseUser: { uid: "student-1" },
@@ -56,7 +56,7 @@ vi.mock("@/stores/auth-store", () => ({
   }),
 }));
 
-vi.mock("@/app/components/MathInput", () => ({
+vi.mock("@/app/components/shared/MathInput", () => ({
   MathInput: ({ label = "Your reasoning", value, onChange, notationOnly, disabled }: { label?: string; value: {plainText:string; latex?:string}; onChange: (value:{plainText:string; latex?:string})=>void; notationOnly?: boolean; disabled?: boolean }) => notationOnly
     ? <input aria-label="Mathematical expression editor" disabled={disabled} value={value.latex ?? ""} onChange={event=>onChange({...value,latex:event.target.value})} />
     : <label>{label}<textarea aria-label={label} value={value.plainText} onChange={event=>onChange({...value,plainText:event.target.value})} /></label>,

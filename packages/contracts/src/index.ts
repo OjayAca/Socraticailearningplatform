@@ -95,13 +95,6 @@ export const SOLVER_STAGE_PHASES: Record<SolverStage, readonly ReasoningPhase[]>
   interpretation: ["verification_and_checking", "result_interpretation"],
 };
 
-export const STAGE_ACCEPTANCE_CRITERIA: Record<SolverStage, string> = {
-  problem_understanding: "Identifies relevant information and what needs to be determined.",
-  method_selection: "Identifies an appropriate formula, method, or theorem and justifies why its conditions apply.",
-  computation: "Demonstrates valid step-by-step mathematical computation or proof.",
-  interpretation: "Verifies the result independently and explains what it means in the context of the problem.",
-};
-
 export type GateStatus = "locked" | "pending" | "needs_revision" | "accepted";
 export type SupportLevel =
   | "socratic_prompt"

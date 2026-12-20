@@ -5,8 +5,8 @@ import type { ScorecardCategory, ScorecardResult } from "@mindguide/contracts";
 import { ProfileContent } from "@/app/components/student/ProfileContent";
 import { SettingsContent } from "@/app/components/student/SettingsContent";
 import { NotificationContent } from "@/app/components/student/NotificationContent";
-import { AchievementGrid } from "@/app/components/AchievementGrid";
-import { ScorecardDetails } from "@/app/components/ScorecardDetails";
+import { AchievementGrid } from "@/app/components/student/AchievementGrid";
+import { ScorecardDetails } from "@/app/components/session/ScorecardDetails";
 
 const mocks = vi.hoisted(() => ({
   authState: {} as Record<string, unknown>,

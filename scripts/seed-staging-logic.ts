@@ -12,9 +12,9 @@ import verifyBrowserTarget from "./staging-browser-setup.ts";
 
 const staging = "mindguide-stg-ojay-0823";
 const sources = [
-  ["scripts/data/E_MINDGUIDE_Problem_Bank.json", "docs/QUESTION_BANK_APPROVAL_2026-10-25.json",
+  ["scripts/data/E_MINDGUIDE_Problem_Bank.json", "scripts/data/QUESTION_BANK_APPROVAL_2026-10-25.json",
     "f1fded3636d0514fb5f09ae29b7a2d2f65cdf3341a6225853a4cad36a5446dc0", "a9b8794d67dc93c43fbbdce5fe937105e2b8c2d32bc2da88bcca5266ce1c3129"],
-  ["docs/question-bank-expansion/MINDGUIDE_84_Question_Expansion.json", "docs/question-bank-expansion/approved-integration-2026-11-02/approval.json",
+  ["scripts/data/MINDGUIDE_84_Question_Expansion.json", "scripts/data/QUESTION_BANK_EXPANSION_APPROVAL_2026-11-02.json",
     "5579cfa063b1cb640948662f0399acabd51ad8d6b8271d445390508e7cf93ce0", "be37114a8a9a51378cad2f0cef454eb642c52f11551a961ecd2cbdee27aa5c13"],
 ] as const;
 const ids = ["DM-04-B01", "DM-04-B02", "DM-04-B03", "DM-04-B04", "DM-04-I01", "DM-04-I02", "DM-04-I03"];

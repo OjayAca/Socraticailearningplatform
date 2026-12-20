@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HelpDialog } from "@/app/components/HelpDialog";
+import { HelpDialog } from "@/app/components/shared/HelpDialog";
 import { ListRowSkeleton, Skeleton } from "@/app/components/ui/skeleton";
 
 beforeEach(() => {

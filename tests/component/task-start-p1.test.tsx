@@ -3,7 +3,7 @@ import { clearViews } from "@/lib/view-cache";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import { SecureTaskStart } from "@/app/components/SecureTaskStart";
+import { SecureTaskStart } from "@/app/components/student/SecureTaskStart";
 
 const mocks = vi.hoisted(() => ({
   getDoc: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock("@/stores/auth-store", () => ({
     reloadProfile: vi.fn(),
   }),
 }));
-vi.mock("@/app/components/StudentShell", () => ({ StudentShell: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+vi.mock("@/app/components/student/StudentShell", () => ({ StudentShell: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 
 async function choose(mode: "Prepared Problem" | "Own Problem", subject?: RegExp) {
   fireEvent.click(await screen.findByRole("button", { name: mode }));

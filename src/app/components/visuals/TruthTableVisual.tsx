@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { TruthTableData } from "@mindguide/contracts";
-import { FormattedMathText } from "../MathText";
+import { FormattedMathText } from "../shared/MathText";
 import type { VisualRendererProps } from "./visual-theme";
 
 /**

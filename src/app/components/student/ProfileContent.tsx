@@ -37,14 +37,14 @@ import {
   type GetCurrentConsentNoticeResponse,
   type PersistentMisconceptionRecord,
 } from "@mindguide/contracts";
-import { ACHIEVEMENT_CATALOG } from "../achievement-catalog";
-import { AchievementGrid } from "../AchievementGrid";
-import { UserAvatarBadge } from "../UserAvatarBadge";
+import { ACHIEVEMENT_CATALOG } from "./achievement-catalog";
+import { AchievementGrid } from "./AchievementGrid";
+import { UserAvatarBadge } from "../shared/UserAvatarBadge";
 import {
   AVATAR_COLOR_OPTIONS,
   AVATAR_ICON_OPTIONS,
   DEFAULT_USER_AVATAR,
-} from "../user-avatar-options";
+} from "../shared/user-avatar-options";
 import { Alert } from "../ui/alert";
 
 function formatTopicTitle(topicKey: string): string {

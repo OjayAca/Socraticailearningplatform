@@ -36,9 +36,9 @@ import {
   adminUpsertContent,
 } from "@/lib/secure-api";
 import { useAuthStore } from "@/stores/auth-store";
-import { AnswerSpecificationEditor } from "../AnswerSpecificationEditor";
-import { CONTENT_COLLECTIONS, type ContentCollection } from "../ManagedContentEditor";
-import { MathText } from "../MathText";
+import { AnswerSpecificationEditor } from "./AnswerSpecificationEditor";
+import { CONTENT_COLLECTIONS, type ContentCollection } from "./content-collections";
+import { MathText } from "../shared/MathText";
 import { Alert } from "../ui/alert";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { ListRowSkeleton } from "../ui/skeleton";
